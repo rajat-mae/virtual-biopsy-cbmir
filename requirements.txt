@@ -1,0 +1,13 @@
+numpy>=1.24,<3
+pandas>=2.0,<3
+torch>=2.1
+matplotlib>=3.7
+openpyxl>=3.1
+PyYAML>=6.0
+# Imaging and hotspot validation: pip install -e '.[medical-images]'
+# PyRadiomics comparator is installed separately; see docs/pyradiomics_optional_install.md
+
+scikit-learn>=1.3,<2
+scipy>=1.10,<2
+
+Pillow>=10.0

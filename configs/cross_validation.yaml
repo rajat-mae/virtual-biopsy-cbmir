@@ -1,0 +1,47 @@
+protocol:
+  name: patient_level_outer_5fold_cbmir
+  n_splits: 5
+  stratify_cols:
+  - Clinical_Stage
+  audit_cols:
+  - Clinical_Stage
+  - Survival
+  - Sex
+  - Treatment_Group
+  validation_fraction_of_outer_development_set: 0.1
+  seed: 0
+  query_split: test
+  gallery_split: train
+  leakage_controls:
+  - retrain_B1_B2_and_B3_in_each_outer_fold_using_train_only
+  - fit_B3_PET_HNE_alignment_on_training_patients_only_and_freeze_before_test_evaluation
+  - use_validation_only_for_model_selection_or_early_stopping
+  - refit_radiomics_scaling_or_locally_adapted_external_models_in_each_fold_using_train_only
+  - permit_single_reused_NPZ_only_for_frozen_label_free_feature_extractors
+retrieval:
+  relevance_labels:
+  - Clinical_Stage
+  - Survival
+  subgroup_columns:
+  - Sex
+  - Clinical_Stage
+  - Treatment_Group
+  ks:
+  - 1
+  - 3
+  - 5
+  - 7
+  - 10
+  reference_method: B3_hotspot
+statistics:
+  query_bootstrap_replicates: 2000
+  paired_randomisation_draws: 10000
+  minimum_queries_per_subgroup: 10
+  overall_multiple_testing: benjamini_hochberg_fdr
+  subgroup_multiple_testing: separate_exploratory_benjamini_hochberg_fdr
+reporting:
+  required_uncertainty:
+  - pooled_held_out_query_bootstrap_95ci_for_every_metric
+  - macro_fold_mean_and_between_fold_standard_deviation_for_every_metric
+  - descriptive_fold_bootstrap_95ci_for_every_metric
+  - paired_delta_95ci_and_adjusted_p_values_for_reference_comparisons

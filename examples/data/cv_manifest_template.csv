@@ -1,0 +1,5 @@
+patient_id,fold,split
+SOG001,1,test
+SOG002,1,train
+SOG001,2,train
+SOG002,2,test

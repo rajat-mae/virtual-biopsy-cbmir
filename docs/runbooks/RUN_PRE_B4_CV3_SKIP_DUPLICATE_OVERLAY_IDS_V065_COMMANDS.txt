@@ -1,0 +1,181 @@
+================================================================================
+PATCH V0.6.5: SKIP DUPLICATE SOURCE-MANIFEST IDS DURING OVERLAY PLOTTING
+Cumulative pre-B4 CV3 pipeline patch
+Repository: ~/projects/vb_b4
+================================================================================
+
+ERROR ADDRESSED
+---------------
+Observed overlay error:
+
+    Manifest contains duplicate patient IDs; provide a resolved source manifest before plotting.
+
+The quantitative retrieval and hotspot-validation analyses have already run.
+This failure arises only in the optional qualitative overlay step because a
+duplicate source patient ID can correspond to more than one PET/mask path.
+
+SAFE HANDLING FOR FIGURES
+-------------------------
+The patch skips overlays for any patient ID appearing more than once in the
+source PET manifest and records these exclusions. It does NOT:
+
+    - remove duplicate-ID patients from completed quantitative result tables;
+    - alter B1/B2/B3 model training;
+    - alter PET-adapted baseline results;
+    - alter hotspot validation metrics already computed.
+
+A duplicated source ID is omitted only because selecting one PET/mask path for
+a displayed figure would be ambiguous.
+
+PATCH ADDITIONS
+---------------
+Plotter arguments:
+    --duplicate_patient_policy error|skip
+        Default remains error when the plotter is invoked directly.
+        Use skip to omit duplicate-ID figure cases and save a log.
+
+    --duplicate_log_csv <path>
+        Optional custom path for the duplicate overlay exclusion log.
+
+Standalone main-runner argument:
+    --overlay-duplicate-patient-policy error|skip
+        Default is skip for optional B3 overlays.
+
+For each fold, the plotter writes:
+    duplicate_patient_ids_skipped_from_overlays.csv
+        One row per duplicate patient ID with manifest-row count, paths,
+        attention-tile count in that fold and skip status.
+
+    duplicate_manifest_rows_skipped_from_overlays.csv
+        All ambiguous manifest rows for audit.
+
+    overlay_plotting_audit.csv
+        Plotting status for non-duplicate attention cases.
+
+================================================================================
+1. INSTALL CUMULATIVE PATCH V0.6.5
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_skip_duplicate_overlay_ids_patch_v065.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/validation/plot_hotspots_with_multilabel_segmentation.py --help \
+  | grep -E 'duplicate_patient_policy|duplicate_log_csv|attention_csv'
+
+python scripts/run_pre_b4_main.py --help \
+  | grep -E 'overlay-duplicate-patient-policy|resume-from-visualisations'
+
+================================================================================
+2. DIRECTLY TEST THE CORRECTED FOLD-1 OVERLAY COMMAND
+================================================================================
+
+python scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  --attention_csv results/pre_b4_common_cohort_cv3_seed0/hotspot_validation/representations/B3/fold_1/tile_attention_test.csv \
+  --source_pet_manifest_csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --out_dir results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png_duplicate_skip_test \
+  --lesion_label 1 \
+  --normal_label 2 \
+  --windows_drive_map D=/mnt/d \
+  --volume_axis_order xyz \
+  --top_k 10 \
+  --only_evaluable_regions \
+  --duplicate_patient_policy skip
+
+echo ""
+echo "Skipped duplicate IDs in fold 1 overlay:"
+cat results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png_duplicate_skip_test/duplicate_patient_ids_skipped_from_overlays.csv
+
+echo ""
+echo "Plotting audit:"
+cat results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png_duplicate_skip_test/overlay_plotting_audit.csv
+
+================================================================================
+3. RESUME ONLY VISUALISATIONS AND FINAL ARCHIVE
+================================================================================
+
+# Do not add --reset-results. Completed quantitative outputs are preserved.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --radiomics-feature-protocol original_firstorder_shape \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --visualise-b3 \
+  --overlay-duplicate-patient-policy skip \
+  --resume-from-visualisations
+
+================================================================================
+4. FINAL EXPECTED OVERLAY OUTPUTS
+================================================================================
+
+For each fold:
+
+results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_<fold>/overlay_png/
+    *_hotspots_with_label1_lesion_label2_normal.png
+    duplicate_patient_ids_skipped_from_overlays.csv
+    duplicate_manifest_rows_skipped_from_overlays.csv
+    overlay_plotting_audit.csv
+
+Across folds:
+
+results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/
+    overlay_visualisation_inputs.json
+
+Final status/archive:
+
+results/pre_b4_common_cohort_cv3_seed0/PRE_B4_COMPLETION_STATUS.json
+pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz
+pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz.sha256
+
+================================================================================
+REPORTING BOUNDARY
+================================================================================
+
+The duplicate-ID exclusion applies only to qualitative figures. Report:
+
+"Qualitative attention overlays were omitted for cases with duplicated patient
+identifiers in the source PET/mask manifest because a unique imaging source
+could not be selected unambiguously for visual display. These omissions did
+not alter the quantitative retrieval or hotspot-validation analyses."
+
+================================================================================
+END OF PATCH V0.6.5 GUIDE
+================================================================================

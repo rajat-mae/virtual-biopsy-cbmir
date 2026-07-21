@@ -1,0 +1,3 @@
+patient_id,pet_path,mask_path
+SOG001,data/pet/SOG001_PET.nii.gz,data/masks/SOG001_SEG.nii.gz
+SOG002,data/pet/SOG002_PET.nii.gz,data/masks/SOG002_SEG.nii.gz

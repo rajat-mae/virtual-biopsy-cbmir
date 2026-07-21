@@ -1,0 +1,172 @@
+# B3iTS-HVox-DINO v2.0.0
+
+This patch replaces the small CNN PET encoder used in B3iTS-HVox with PET
+features from your fine-tuned DINOv2 lesion-stack checkpoint.
+
+Because your DINOv2 inference notebook runs in a separate `dinov2_rad`
+environment, this patch uses a two-stage design:
+
+1. `dinov2_rad` environment:
+   export DINOv2 PET feature caches from the saved checkpoint.
+2. `vb_b4` environment:
+   train the same H&E-label + OT pseudo-voxel teacher-student HVox logic using
+   the cached DINO features.
+
+This keeps the H&E logic unchanged while replacing the PET encoder source.
+
+## What is trained?
+
+The DINOv2 backbone/checkpoint is frozen through the cache. The HVox training
+learns:
+- PET DINO token adapter
+- prototype head
+- PET projection head
+- H&E projection/fusion heads
+- teacher-student distillation logic
+
+If you want the DINOv2 backbone weights themselves to be updated by the H&E
+losses, the whole HVox trainer must run inside `dinov2_rad` with DINOv2 installed
+and will be much heavier.
+
+## Install patch
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3its_hvox_dinov2_encoder_v200.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_ts_hvox_dinov2_cached.py
+python -m py_compile scripts/implicit_b3/run_b3i_ts_hvox_dinov2_pipeline.py
+python -m py_compile scripts/dinov2_rad/export_dinov2_pet_feature_cache.py
+```
+
+## Step 1: build volume manifest in vb_b4
+
+If it already exists, skip this.
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+
+python scripts/implicit_b3/build_b3i_volume_manifest.py \
+  --source_manifest_csv "$SOURCE_MANIFEST" \
+  --out_csv "data/$STUDY_TAG/b3i/b3i_volume_manifest.csv" \
+  --tumour_label 1 \
+  --mask_axis_order zyx \
+  --windows_drive_map D=/mnt/d
+```
+
+## Step 2: export DINOv2 PET features in dinov2_rad
+
+Use the checkpoint from your DINOv2 notebook, usually `ssl_best.pt`.
+
+```bash
+conda activate dinov2_rad
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+
+export DINO_REPO="/mnt/c/Users/uqrvashi/Downloads/DINOv2ForRadiology-main"
+export DINO_CKPT="/mnt/d/MEL/melanoma_dinov2_multi_lesion_difference_outputs/checkpoints/ssl_best.pt"
+
+python scripts/dinov2_rad/export_dinov2_pet_feature_cache.py \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --out-dir "data/${STUDY_TAG}/dinov2_pet_feature_cache" \
+  --checkpoint-pt "$DINO_CKPT" \
+  --dinov2-repo-dir "$DINO_REPO" \
+  --backbone-name dinov2_vitb14_reg \
+  --base-resize 336 \
+  --bag-size 8 \
+  --eval-chunk-size 4 \
+  --clip-percentiles 1,99 \
+  --min-nonzero-pixels-per-slice 16 \
+  --bbox-margin 4 \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --device cuda \
+  --use-amp
+```
+
+Smoke test first:
+
+```bash
+python scripts/dinov2_rad/export_dinov2_pet_feature_cache.py \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --out-dir "data/${STUDY_TAG}/dinov2_pet_feature_cache_smoke" \
+  --checkpoint-pt "$DINO_CKPT" \
+  --dinov2-repo-dir "$DINO_REPO" \
+  --backbone-name dinov2_vitb14_reg \
+  --limit 3 \
+  --device cuda \
+  --use-amp
+```
+
+## Step 3: train HVox-DINO in vb_b4
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/${STUDY_TAG}/tile_embeddings_json/hne"
+export DINO_FEATURE_MANIFEST="data/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+
+python scripts/implicit_b3/run_b3i_ts_hvox_dinov2_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 25 \
+  --student-epochs 35 \
+  --batch-size 4 \
+  --projection-dim 128 \
+  --pet-hidden-dim 256 \
+  --max-hne-patches 256 \
+  --max-pet-locations-ot 2048 \
+  --ot-epsilon 0.07 \
+  --ot-iters 40 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --repeat-seeds 1 \
+  --device cuda
+```
+
+## Outputs
+
+```text
+results/$STUDY_TAG/internal_cv_b3i_ts_hvox_dinov2/fold_*/
+  checkpoints/best_student_model.pt
+  embeddings/B3iTS_HVox_DINO_hotspot.npz
+  embeddings/B3iTS_HVox_DINO_global.npz
+  hotspots/b3its_hvox_dinov2_hotspot_assignments.csv
+```
+
+## Benchmark method paths
+
+```bash
+--method 'B3iTS_HVox_DINO_hotspot=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hvox_dinov2/fold_{fold}/embeddings/B3iTS_HVox_DINO_hotspot.npz' \
+--method 'B3iTS_HVox_DINO_global=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hvox_dinov2/fold_{fold}/embeddings/B3iTS_HVox_DINO_global.npz'
+```
+
+## Scientific wording
+
+This version uses a fine-tuned DINOv2 lesion-stack model as the PET feature
+extractor. DINOv2 PET token features are exported from 2.5D tumour slice bags and
+used as the local PET feature grid for H&E-guided OT pseudo-voxel training. The
+H&E teacher-student objective remains unchanged, but the raw-PET CNN encoder is
+replaced by DINOv2-derived PET token representations.

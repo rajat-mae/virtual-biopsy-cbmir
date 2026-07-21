@@ -1,0 +1,156 @@
+# B3i v1.4.0: teacher-student distillation
+
+This patch adds a true teacher-student B3i training route.
+
+## What is new
+
+Previous B3i:
+  PET encoder directly aligned with H&E using contrastive loss.
+
+New B3iTS:
+  1. Train a multimodal teacher using PET + H&E.
+  2. Freeze teacher.
+  3. Train a PET-only student to match:
+     - teacher multimodal embedding
+     - teacher prototype/hotspot maps
+     - optionally H&E contrastive target.
+  4. Export only the PET-only student for inference/retrieval.
+
+## Files added
+
+```text
+scripts/implicit_b3/train_b3i_teacher_student_cached.py
+scripts/implicit_b3/run_b3i_teacher_student_pipeline.py
+```
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3i_teacher_student_distillation_v140.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_teacher_student_cached.py
+python -m py_compile scripts/implicit_b3/run_b3i_teacher_student_pipeline.py
+```
+
+## Smoke test
+
+```bash
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+python scripts/implicit_b3/run_b3i_teacher_student_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1 \
+  --prototype-counts 2,3 \
+  --teacher-epochs 3 \
+  --student-epochs 3 \
+  --fixed-shape 32,32,32 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --selection-mode hybrid \
+  --stability-repeats 1 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## Practical run
+
+```bash
+python scripts/implicit_b3/run_b3i_teacher_student_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --prototype-counts 2,3,4 \
+  --teacher-epochs 20 \
+  --student-epochs 30 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --selection-mode hybrid \
+  --stability-repeats 2 \
+  --ari-k-penalty 0.01 \
+  --alignment-weight 0.10 \
+  --distill-weight-for-selection 0.25 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.25 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## Output folder
+
+```text
+results/$STUDY_TAG/internal_cv_b3i_ts/
+```
+
+Key outputs per fold:
+
+```text
+checkpoints/
+  teacher_K2_rep0.pt
+  student_K2_rep0.pt
+  ...
+  best_model.pt
+  best_student_model.pt
+
+embeddings/
+  B3iTS_hotspot.npz
+  B3iTS_global.npz
+  B3i_hotspot.npz   # alias
+  B3i_global.npz    # alias
+
+hotspots/
+  b3its_hotspot_assignments.csv
+  b3i_hotspot_assignments.csv  # alias
+
+model_selection_teacher_student.csv
+model_selection.csv
+student_ari_stability_details.csv
+data_audit_teacher_student.csv
+```
+
+## Benchmark command fragment
+
+```bash
+--method 'B3iTS_hotspot=results/'"$STUDY_TAG"'/internal_cv_b3i_ts/fold_{fold}/embeddings/B3iTS_hotspot.npz' \
+--method 'B3iTS_global=results/'"$STUDY_TAG"'/internal_cv_b3i_ts/fold_{fold}/embeddings/B3iTS_global.npz' \
+```
+
+## Recommended comparison
+
+Compare:
+
+```text
+B3iTS_hotspot
+B3iTS_global
+B3i_hotspot
+B3i_global
+B3_hotspot
+B2_hotspot
+B1_hotspot
+external PET/radiomics baselines
+```
+
+The main distillation claim is:
+
+```text
+A multimodal PET+H&E teacher learns biologically constrained tumour prototypes,
+and a PET-only student is distilled to reproduce both the teacher embedding and
+teacher hotspot/prototype maps for deployment-time PET-only inference.
+```

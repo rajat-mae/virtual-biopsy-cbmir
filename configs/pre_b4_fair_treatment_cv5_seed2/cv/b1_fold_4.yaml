@@ -1,0 +1,41 @@
+experiment_name: b1_pet_student_cv_fold_4
+paths:
+  pet_json_folder: data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/PET
+  hne_json_folder: data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne
+  module1_tiles_csv: data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/module1_tiles_common.csv
+  split_manifest: /home/rajat/projects/vb_b4/data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/fold_4.csv
+  out_dir: /home/rajat/projects/vb_b4/results/pre_b4_fair_treatment_cv5_seed2/internal_cv/fold_4/B1
+model:
+  d_pet_in: 512
+  d_he_in: 512
+  d_model: 32
+  k_pet: 4
+  k_he: 4
+  k_rna: 2
+  n_layers: 1
+  n_heads: 2
+  d_ff: 128
+training:
+  device: cpu
+  seed: 2
+  teacher_epochs: 1000
+  student_epochs: 1000
+  lr: 0.003
+  weight_decay: 0.01
+  legacy_reset_teacher_optimizer_each_epoch: false
+  distillation_temperature: 1.0
+  xm_temperature: 0.07
+loss_weights:
+  teacher_hotspot: 1.0
+  teacher_cross_modal_infonce: 0.0
+  teacher_tile_pseudo: 0.0
+  student_pointer: 1.0
+  student_hotspot: 1.0
+  student_hotspot_embedding: 0.5
+  student_supervised: 0.5
+  student_tile_subtype: 1.0
+preprocessing:
+  data_mode: json_embeddings
+  module1_score_threshold: 0.0
+  pet_input: embeddings
+  rna_used: false

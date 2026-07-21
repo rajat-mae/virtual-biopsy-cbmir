@@ -1,0 +1,196 @@
+================================================================================
+PATCH V0.6.4: FIX B3 OVERLAY PLOTTER INTERFACE AND RESUME ONLY VISUALISATION
+Cumulative with:
+  - CV3 design using existing grouped Clinical_Stage
+  - lesion-priority PET/PET_normal overlap handling
+  - source-provenance ROI validation
+  - Original first-order + shape PET radiomics comparator
+Repository: ~/projects/vb_b4
+================================================================================
+
+ERROR FIXED
+-----------
+Observed failure:
+
+    plot_hotspots_with_multilabel_segmentation.py: error:
+    the following arguments are required:
+        --attention_csv, --source_pet_manifest_csv
+
+Cause:
+    The main runner incorrectly called the overlay plotter with:
+
+        --pred_csv
+        --source_manifest_csv
+        --tumour_label
+        --tile_size
+
+    However, the actual overlay script expects:
+
+        --attention_csv
+        --source_pet_manifest_csv
+        --lesion_label
+
+    and does not accept --tile_size.
+
+Scientific correction:
+    Overlays must use the held-out broad-ROI attention export:
+
+        results/pre_b4_common_cohort_cv3_seed0/
+          hotspot_validation/representations/B3/fold_<fold>/tile_attention_test.csv
+
+    rather than the PET-only prediction CSV. The attention export contains the
+    heat values needed for ranking and marking hotspots.
+
+WHAT PATCH V0.6.4 ADDS
+-----------------------
+1. Corrects the overlay command-line interface.
+2. Uses B3 held-out `tile_attention_test.csv` as the visualisation input.
+3. Adds `--only_evaluable_regions` so plotted hotspots are restricted to
+   tumour/normal-clean validation regions.
+4. Deduplicates the repeated `D=/mnt/d` drive-map entry before plotting.
+5. Adds:
+
+       --resume-from-visualisations
+
+   This resumes only the failed overlay and final archive stages, without
+   repeating model training, radiomics, benchmarking or hotspot evaluation.
+
+================================================================================
+1. INSTALL CUMULATIVE PATCH V0.6.4
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_overlay_interface_fix_patch_v064.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/run_pre_b4_main.py --help \
+  | grep -E 'resume-from-visualisations|resume-from-external|radiomics-feature-protocol|roi-assignment-mode|n-splits'
+
+================================================================================
+2. VERIFY THAT THE ATTENTION EXPORTS ALREADY EXIST
+================================================================================
+
+# Your failure occurred after the benchmark/hotspot-validation stages, at the
+# first optional overlay render. Check that all three fold attention files exist.
+
+for FOLD in 1 2 3; do
+  test -f "results/pre_b4_common_cohort_cv3_seed0/hotspot_validation/representations/B3/fold_${FOLD}/tile_attention_test.csv" \
+    && echo "[OK] B3 attention fold ${FOLD} exists" \
+    || echo "[MISSING] B3 attention fold ${FOLD}"
+done
+
+================================================================================
+3. OPTIONAL DIRECT TEST OF ONE CORRECTED OVERLAY COMMAND
+================================================================================
+
+# This confirms the corrected plotter interface without rerunning any analysis.
+
+python scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  --attention_csv results/pre_b4_common_cohort_cv3_seed0/hotspot_validation/representations/B3/fold_1/tile_attention_test.csv \
+  --source_pet_manifest_csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --out_dir results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png_cli_fix_test \
+  --lesion_label 1 \
+  --normal_label 2 \
+  --windows_drive_map D=/mnt/d \
+  --volume_axis_order xyz \
+  --top_k 10 \
+  --only_evaluable_regions
+
+ls results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png_cli_fix_test | head
+
+================================================================================
+4. RESUME ONLY THE FAILED VISUALISATION AND FINAL ARCHIVE STAGES
+================================================================================
+
+# Do NOT use --reset-results here. The existing model, comparator, benchmark and
+# validation outputs are preserved and checked before the overlays are rendered.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --radiomics-feature-protocol original_firstorder_shape \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --visualise-b3 \
+  --resume-from-visualisations
+
+================================================================================
+5. EXPECTED OUTPUTS AFTER RESUME
+================================================================================
+
+B3 overlay images:
+    results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_1/overlay_png/
+    results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_2/overlay_png/
+    results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/fold_3/overlay_png/
+
+Visualisation provenance:
+    results/pre_b4_common_cohort_cv3_seed0/visualisations/B3/
+      overlay_visualisation_inputs.json
+
+Final completion status:
+    results/pre_b4_common_cohort_cv3_seed0/PRE_B4_COMPLETION_STATUS.json
+
+Final archive:
+    pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz
+    pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz.sha256
+
+================================================================================
+6. IF THE RESUME CHECK REPORTS A MISSING HOTSPOT-VALIDATION OUTPUT
+================================================================================
+
+If `--resume-from-visualisations` reports missing benchmark or hotspot outputs,
+the previous run did not reach the visualisation-only stage. In that case use:
+
+    --resume-from-external-baselines
+
+with the same v0.6.4 patch and existing command options. This will re-run only
+external baselines, benchmark, hotspot validation, corrected overlays and
+archiving, without retraining B1/B2/B3.
+
+================================================================================
+METHODS/FIGURE BOUNDARY
+================================================================================
+
+The B3 overlays are qualitative displays created from held-out broad-ROI
+attention exports. They illustrate attention patterns relative to the available
+multi-label PET segmentation. Quantitative claims should be based on the
+faithfulness, ROI-stratified enrichment and H&E-concordance result tables, not
+on individual overlay images.
+
+================================================================================
+END OF PATCH V0.6.4 GUIDE
+================================================================================

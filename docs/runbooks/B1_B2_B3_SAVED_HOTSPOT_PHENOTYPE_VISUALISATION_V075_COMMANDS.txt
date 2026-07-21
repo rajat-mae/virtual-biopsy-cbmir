@@ -1,0 +1,217 @@
+================================================================================
+B1/B2/B3 SAVED HOTSPOT PHENOTYPE VISUALISATION V0.7.5
+Clean comparative visualisation using PET-only labels saved after inference
+B4 remains excluded
+================================================================================
+
+RATIONALE
+---------
+The earlier notebook code reloads PET and H&E embeddings, performs a new cosine
+nearest-H&E matching step for visualisation, then subdivides each PET tile into
+bands representing multiple labels. That should not be used for the final B1/B2/B3
+figures because it is not the held-out PET-only inference output being evaluated.
+
+The new workflow:
+  1. Runs each fold-trained B1/B2/B3 PET-only student on its outer held-out test patients.
+  2. Saves each top-attention PET coordinate and its student-inferred weak phenotype label.
+  3. Plots one direct comparison figure per held-out patient:
+       PET tumour ROI | B1 hotspot labels | B2 hotspot labels | B3 hotspot labels.
+  4. Paints one saved argmax phenotype per hotspot coordinate.
+  5. Uses the labelled tumour segmentation (label 1) rather than an intensity-derived lesion threshold.
+
+Weak phenotype ID map used by the current repository:
+  0 = Tumour Suppression
+  1 = Tumour Instability
+  2 = Tumour Aggressiveness
+
+These colour overlays are model-derived evidence maps, not spatially registered
+histopathology and not independent biological validation.
+
+================================================================================
+1. INSTALL THE OVERLAY PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_b1_b2_b3_saved_hotspot_phenotype_visualisation_patch_v075.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. SET PATHS FOR THE COMPLETED CURRENT CV3 STUDY
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export N_SPLITS="3"
+export RESULTS_ROOT="results/$STUDY_TAG"
+export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+export SOURCE_PET_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+
+# Detect the CV manifest used for the existing completed study.
+mapfile -t CV_MATCHES < <(find data/splits -type f -path "*${STUDY_TAG}*" -name "cv_manifest_long.csv" | sort)
+if [ "${#CV_MATCHES[@]}" -ne 1 ]; then
+  echo "[FAIL] Expected exactly one CV manifest for ${STUDY_TAG}; found ${#CV_MATCHES[@]}."
+  printf '%s\n' "${CV_MATCHES[@]}"
+  echo "Set CV_MANIFEST manually to the manifest used to train the saved checkpoints."
+  exit 1
+fi
+export CV_MANIFEST="${CV_MATCHES[0]}"
+
+export HOTSPOT_EXPORT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels"
+export HOTSPOT_FIGURE_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_phenotype_maps"
+
+for F in "$CV_MANIFEST" "$SOURCE_PET_MANIFEST"; do
+  test -f "$F" && echo "[OK] $F" || { echo "[FAIL] Missing: $F"; exit 1; }
+done
+for METHOD in B1 B2 B3; do
+  for FOLD in 1 2 3; do
+    test -f "$CONFIG_ROOT/${METHOD,,}_fold_${FOLD}.yaml" \
+      && echo "[OK] $CONFIG_ROOT/${METHOD,,}_fold_${FOLD}.yaml" \
+      || { echo "[FAIL] Missing fold config for $METHOD fold $FOLD"; exit 1; }
+    test -f "$RESULTS_ROOT/internal_cv/fold_${FOLD}/${METHOD}/student_pet_only.pt" \
+      && echo "[OK] $RESULTS_ROOT/internal_cv/fold_${FOLD}/${METHOD}/student_pet_only.pt" \
+      || { echo "[FAIL] Missing checkpoint for $METHOD fold $FOLD"; exit 1; }
+  done
+done
+
+================================================================================
+3. EXPORT THE SAVED PET-ONLY HOTSPOT LABELS FOR HELD-OUT TEST PATIENTS
+================================================================================
+
+python scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --config_template "$CONFIG_ROOT/{method_lower}_fold_{fold}.yaml" \
+  --checkpoint_template "$RESULTS_ROOT/internal_cv/fold_{fold}/{method}/student_pet_only.pt" \
+  --out_dir "$HOTSPOT_EXPORT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --device cpu
+
+export HOTSPOT_LABELS_CSV="$HOTSPOT_EXPORT_DIR/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+column -s, -t < "$HOTSPOT_EXPORT_DIR/heldout_hotspot_label_export_audit.csv" | less -S
+head "$HOTSPOT_LABELS_CSV"
+
+================================================================================
+4. DRAW THE COMPARATIVE PET | B1 | B2 | B3 HOTSPOT PHENOTYPE FIGURES
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --out_dir "$HOTSPOT_FIGURE_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --lesion_label 1 \
+  --normal_label 2 \
+  --volume_axis_order xyz \
+  --crop_margin_voxels 3 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+find "$HOTSPOT_FIGURE_DIR" -type f \( -name "*.png" -o -name "*.pdf" -o -name "*.csv" \) | sort
+
+================================================================================
+5. DRAW SELECTED EXAMPLE PATIENTS ONLY
+================================================================================
+
+# Replace with patient IDs identified after reviewing the held-out figures.
+export EXAMPLE_PATIENTS="SOG184,SOG119"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --out_dir "$HOTSPOT_FIGURE_DIR/selected_examples" \
+  --patient_ids "$EXAMPLE_PATIENTS" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --lesion_label 1 \
+  --normal_label 2 \
+  --volume_axis_order xyz \
+  --crop_margin_voxels 3 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+6. OUTPUTS
+================================================================================
+
+$HOTSPOT_EXPORT_DIR/
+  B1/fold_<fold>/pet_only_test_predictions_with_tile_subtype.csv
+  B1/fold_<fold>/hotspot_labels_test_long.csv
+  B2/fold_<fold>/pet_only_test_predictions_with_tile_subtype.csv
+  B2/fold_<fold>/hotspot_labels_test_long.csv
+  B3/fold_<fold>/pet_only_test_predictions_with_tile_subtype.csv
+  B3/fold_<fold>/hotspot_labels_test_long.csv
+  b1_b2_b3_hotspot_labels_test_long_all_folds.csv
+  heldout_hotspot_label_export_audit.csv
+  heldout_hotspot_label_export_protocol.json
+
+$HOTSPOT_FIGURE_DIR/
+  <patient>_fold<fold>_B1_B2_B3_saved_hotspot_phenotypes_top10.png
+  <patient>_fold<fold>_B1_B2_B3_saved_hotspot_phenotypes_top10.pdf
+  hotspot_phenotype_composition_by_patient_method.csv
+  hotspot_tile_painting_audit.csv
+  hotspot_phenotype_figure_audit.csv
+  hotspot_phenotype_visualisation_protocol.json
+
+================================================================================
+7. IMPORTANT CHECK IF THE FIGURE LOOKS MISALIGNED
+================================================================================
+
+The current imported Module-1/PET coordinates were previously painted as tile
+starts. Therefore the default command uses:
+
+    --coord_mode start
+
+If your PET JSON export stores tile CENTRES rather than tile starts, rerun only
+the plotting command using:
+
+    --coord_mode center
+
+Do not choose the convention by whichever figure looks most favourable. Confirm
+the coordinate convention from the PET tile-generation code or by checking a
+known tile location against the segmentation.
+
+================================================================================
+8. RUN AFTER THE INCREASED-COHORT EXPERIMENT
+================================================================================
+
+# Use only once the increased-cohort B1/B2/B3 checkpoints and configs exist:
+# export STUDY_TAG="pre_b4_increased_cohort_cv5_seed0"
+# export N_SPLITS="5"
+# or:
+# export STUDY_TAG="pre_b4_increased_cohort_cv3_seed0"
+# export N_SPLITS="3"
+#
+# Then update RESULTS_ROOT, CONFIG_ROOT, CV_MANIFEST and rerun Sections 3-4.
+
+================================================================================
+SUGGESTED FIGURE LEGEND
+================================================================================
+
+Comparative held-out PET hotspot phenotype maps for the B1, B2 and B3 PET-only
+student representations. The first panel shows PET intensity restricted to the
+labelled tumour ROI. Subsequent panels show the top-10 attention-ranked PET
+tiles for each fold-trained student, coloured by the weak histology phenotype
+class predicted at that coordinate during PET-only inference: tumour
+suppression, tumour instability or tumour aggressiveness. Each patient is shown
+only in the outer fold in which it was held out. The maps illustrate model
+evidence localisation and phenotype attribution; they do not represent
+spatially registered PET-to-histopathology correspondence.
+
+================================================================================
+END OF SAVED HOTSPOT PHENOTYPE VISUALISATION V0.7.5
+================================================================================

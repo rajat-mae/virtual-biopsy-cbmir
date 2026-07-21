@@ -1,0 +1,79 @@
+# B3iTS-HVox-DINO anti-collapse patch v2.1.2
+
+This patch addresses DINO-HVox prototype collapse, where most PET/DINO tokens are painted as Tumour Aggressiveness.
+
+It changes the DINO cached trainer by:
+
+1. setting `sparsity_weight` default from `0.01` to `0.0`;
+2. adding batch-level phenotype balance loss;
+3. adding token-level phenotype balance loss;
+4. adding a soft minimum prototype-use floor;
+5. exposing these parameters in the runner.
+
+The balance losses match PET prototype usage to the H&E phenotype prior in each batch. This is safer than forcing a uniform distribution because H&E labels can be genuinely imbalanced.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_hvox_dino_anticollapse_v212.zip   -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_ts_hvox_dinov2_cached.py
+python -m py_compile scripts/implicit_b3/run_b3i_ts_hvox_dinov2_pipeline.py
+python -m py_compile scripts/diagnostics/audit_hvox_dino_prototype_collapse.py
+```
+
+## Diagnose current collapse
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+
+python scripts/diagnostics/audit_hvox_dino_prototype_collapse.py   --study-tag "$STUDY_TAG"   --folds 1,2,3,4,5   --out-dir "results/${STUDY_TAG}/diagnostics/hvox_dino_collapse_before"
+```
+
+Look at:
+
+```text
+collapse_summary_by_fold_split.csv
+patient_prototype_mass_wide.csv
+dominant_label_counts.csv
+```
+
+A collapse warning sign is:
+
+```text
+mean_max_fraction > 0.80
+patients_max_gt_0p80_fraction high
+most dominant_label = Tumour Aggressiveness
+```
+
+## Collapse-safe training command
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/${STUDY_TAG}/tile_embeddings_json/hne"
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+
+python scripts/implicit_b3/run_b3i_ts_hvox_dinov2_pipeline.py   --study-tag "$STUDY_TAG"   --feature-manifest-csv "$DINO_FEATURE_MANIFEST"   --cv-manifest-csv "$CV_MANIFEST"   --hne-dir "$HNE_DIR"   --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression"   --folds 1,2,3,4,5   --teacher-epochs 15   --student-epochs 25   --batch-size 4   --projection-dim 128   --pet-hidden-dim 256   --max-hne-patches 128   --max-pet-locations-ot 1024   --ot-epsilon 0.07   --ot-iters 25   --teacher-ot-weight 0.75   --student-ot-weight 1.0   --teacher-label-weight 1.0   --student-label-weight 1.0   --distill-embedding-weight 1.0   --distill-proto-weight 0.5   --student-hne-contrastive-weight 0.20   --diversity-weight 0.03   --sparsity-weight 0.0   --batch-balance-weight 1.0   --token-balance-weight 0.5   --min-prototype-fraction 0.03   --repeat-seeds 1   --device cuda
+```
+
+## If collapse persists
+
+Increase the anti-collapse terms gradually:
+
+```bash
+--batch-balance-weight 2.0 --token-balance-weight 1.0 --min-prototype-fraction 0.05
+```
+
+## Visualisation setting
+
+Argmax visualisation can exaggerate collapse when probabilities are near-uniform. For clearer plots, use:
+
+```bash
+--confidence-threshold 0.45
+```
+
+If many tokens disappear, that means assignments are uncertain rather than truly aggressive.

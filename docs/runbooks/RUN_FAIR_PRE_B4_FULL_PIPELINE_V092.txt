@@ -1,0 +1,182 @@
+================================================================================
+ONE FAIR PRE-B4 IMPLEMENTATION: FRESH COHORT + FULL B1/B2/B3 EVALUATION
+Patch version: v0.9.2
+================================================================================
+
+This replaces the confusing old "common 79" workflow. It always rebuilds the
+cohort from the CURRENT embedding folders and writes inclusion/exclusion audits.
+
+Training cohort requires:
+  clinical labels + Module-1 rows + lesion PET JSON + H&E JSON
+
+If external methods are requested, source PET/mask manifest is also required so
+external and internal methods are benchmarked on the same cohort.
+
+Normal PET JSONs and H&E phenotype rows are used for H&E/ROI validation subset,
+but they do not shrink the training cohort.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_fair_pre_b4_full_pipeline_patch_v092.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_fair_pre_b4.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+python -m py_compile \
+  scripts/run_fair_pre_b4.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+================================================================================
+2. RUN COMPLETE PIPELINE
+================================================================================
+
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_full_cv5_seed2 \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 2 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-methods B1,B2,B3 \
+  --reset \
+  --confirm-reset DELETE_FAIR_PRE_B4_RESULTS
+
+================================================================================
+3. RESUME WITHOUT RETRAINING
+================================================================================
+
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_full_cv5_seed2 \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 2 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-methods B1,B2,B3 \
+  --skip-training
+
+================================================================================
+4. CHECK THAT NEW EMBEDDING PATIENTS WERE READ
+================================================================================
+
+export STUDY_TAG=pre_b4_fair_full_cv5_seed2
+
+cat results/$STUDY_TAG/fair_pre_b4_protocol.json
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd, json, os
+tag = os.environ["STUDY_TAG"]
+work = Path("data/fair_pre_b4") / tag
+summary = json.loads((work / "fresh_cohort_summary.json").read_text())
+print(json.dumps(summary, indent=2))
+
+audit = pd.read_csv(work / "fresh_cohort_inclusion_audit.csv")
+print("\nRetained training:")
+print(audit["retained_training"].value_counts(dropna=False).to_string())
+print("\nTop exclusion reasons:")
+bad = audit[audit["retained_training"] != True]
+print("None" if bad.empty else bad["exclusion_reason"].value_counts().head(20).to_string())
+
+print("\nTraining common patients:", pd.read_csv(work / "training_common_patient_ids.csv")["patient_id"].nunique())
+print("All embedding patients discovered:", pd.read_csv(work / "all_embedding_patients_discovered.csv")["embedding_patient_id"].nunique())
+PY
+
+================================================================================
+5. VERIFY TILE-LEVEL FINAL VISUALISATION
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd, json, os
+tag = os.environ["STUDY_TAG"]
+root = Path("results") / tag
+v = json.loads((root / "visualisation_tile_annotation_verification.json").read_text())
+print(json.dumps(v, indent=2))
+assert v["status"] == "ok"
+assert v["label_rows"] > 0
+assert v["n_png_figures"] > 0
+print("\n[OK] Tile-level labels and figures were saved.")
+PY
+
+================================================================================
+KEY OUTPUTS
+================================================================================
+
+Fresh cohort/audits:
+  data/fair_pre_b4/pre_b4_fair_full_cv5_seed2/
+    fresh_cohort_summary.json
+    fresh_cohort_inclusion_audit.csv
+    all_embedding_patients_discovered.csv
+    training_common_patient_ids.csv
+    hne_roi_validation_eligibility_audit.csv
+
+Results:
+  results/pre_b4_fair_full_cv5_seed2/
+    internal_cv/
+    benchmark/
+    external_baselines/
+    hne_hotspot_validation/
+    visualisations/internal_saved_hotspot_labels_top30/
+    visualisations/internal_native_pet_top30/
+    visualisation_tile_annotation_verification.json
+    fair_pre_b4_protocol.json
+
+================================================================================
+END
+================================================================================

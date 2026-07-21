@@ -1,0 +1,155 @@
+================================================================================
+PATCH V0.6.7: GENERATE MAIN FIGURES FROM COMPLETED SAVED PRE-B4 RESULTS
+No retraining or statistical recomputation required
+Repository: ~/projects/vb_b4
+Completed study tag: pre_b4_common_cohort_cv3_seed0
+================================================================================
+
+PURPOSE
+-------
+Your final metadata/results archive has already been created, which means the
+pre-B4 training/evaluation workflow has completed. This patch adds a dedicated
+post-hoc result plotting script. It reads saved CSV/JSON outputs and creates the
+main manuscript and supplementary figures without rerunning B1/B2/B3,
+radiomics, retrieval evaluation or hotspot validation.
+
+The script uses different plot types for different result classes:
+
+  Overall performance:
+    Mean ± bootstrap 95% CI forest plots and metric-at-k line plots.
+
+  B1/B2/B3 ablation and external comparator evaluation:
+    Paired delta forest plots centred at zero.
+
+  Raw held-out per-query metric outputs, when present:
+    Boxplots with jittered query observations and paired-delta boxplots.
+
+  Subgroup analyses:
+    Exploratory subgroup delta forest plots.
+
+  Faithfulness validation:
+    High-attention, random and low-attention deletion boxplot when raw deletion
+    data are present.
+
+  ROI-stratified tumour-versus-normal validation:
+    Per-patient attention enrichment/AUROC boxplots when raw data are present.
+
+  Independent H&E concordance:
+    Representation-level boxplot when raw concordance data are present.
+
+  Implementation audits:
+    Cohort-flow, PET overlap-handling and B3 pseudo-label-coverage figures.
+
+A significance table is never misused as raw data for a boxplot.
+
+================================================================================
+1. INSTALL THE PATCH INTO THE EXISTING REPOSITORY
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_saved_result_figures_patch_v067.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_saved_pre_b4_results.py
+
+python -m py_compile scripts/visualisation/plot_saved_pre_b4_results.py
+
+python scripts/visualisation/plot_saved_pre_b4_results.py --help | sed -n '1,160p'
+
+================================================================================
+2. VERIFY THE COMPLETED RESULT ROOT
+================================================================================
+
+test -d results/pre_b4_common_cohort_cv3_seed0
+test -d data/pre_b4_common_cohort_cv3_seed0
+
+find results/pre_b4_common_cohort_cv3_seed0 \
+  -maxdepth 4 -type f \
+  | grep -E 'cv_metrics_summary|cv_pairwise|subgroup|faithfulness|localisation|hne|coverage' \
+  | sort
+
+================================================================================
+3. GENERATE MAIN AND SUPPLEMENTARY FIGURES FROM SAVED RESULTS
+================================================================================
+
+python scripts/visualisation/plot_saved_pre_b4_results.py \
+  --results-root results/pre_b4_common_cohort_cv3_seed0 \
+  --data-root data/pre_b4_common_cohort_cv3_seed0 \
+  --out-dir results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite \
+  --primary-label Clinical_Stage \
+  --primary-metric mAP@5 \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --dpi 300 \
+  --update-archive \
+  --archive-dir run_archive/pre_b4_common_cohort_cv3_seed0 \
+  --archive-tar pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz
+
+================================================================================
+4. REVIEW WHAT WAS PLOTTED AND WHAT WAS UNAVAILABLE
+================================================================================
+
+cat results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite/figure_manifest.csv
+
+cat results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite/figure_input_availability_audit.csv
+
+cat results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite/figure_suite_protocol.json
+
+find results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite \
+  -type f \( -name "*.png" -o -name "*.pdf" \) \
+  | sort
+
+================================================================================
+5. FIGURE FOLDERS GENERATED
+================================================================================
+
+results/pre_b4_common_cohort_cv3_seed0/figures/main_result_suite/
+  00_main_figures/
+      Primary retrieval and ablation combined figure.
+
+  01_cohort/
+      Final common-cohort retention and exclusion reason plots.
+
+  02_primary_comparison/
+      Method-performance CI plots and retrieval-depth curves.
+
+  03_distributions/
+      Query-level boxplots and paired-delta boxplots only when raw per-query
+      benchmark outputs exist.
+
+  04_ablation_and_external_deltas/
+      B3_hotspot minus internal/external comparator forest plots.
+
+  05_subgroups/
+      Exploratory subgroup delta forests.
+
+  06_validation_faithfulness/
+      High/random/low deletion boxplot when raw deletion tables exist.
+
+  07_validation_roi_enrichment/
+      Patient-level ROI attention enrichment plots when raw table exists.
+
+  08_validation_hne_concordance/
+      Independent H&E phenotype concordance plots when raw table exists.
+
+  09_implementation_audits/
+      B3 pseudo-label coverage and PET normal-overlap handling plots.
+
+================================================================================
+6. ARCHIVE BEHAVIOUR
+================================================================================
+
+The command with --update-archive refreshes:
+
+    pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz
+    pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz.sha256
+
+A backup of the archive before figures is retained, where possible, as:
+
+    pre_b4_common_cohort_cv3_seed0_results_metadata.tar.gz.before_figures.bak
+
+================================================================================
+END OF V0.6.7 GUIDE
+================================================================================

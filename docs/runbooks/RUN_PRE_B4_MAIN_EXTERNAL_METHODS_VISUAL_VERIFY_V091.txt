@@ -1,0 +1,205 @@
+================================================================================
+RUN_PRE_B4_MAIN WITH SELECTED EXTERNAL METHODS + TILE-ANNOTATION VERIFICATION
+Patch version: v0.9.1
+================================================================================
+
+REQUESTED EXTERNAL METHODS
+--------------------------
+Use exactly these external methods in the benchmark:
+
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP
+
+The script will:
+  1. extract PET original first-order + shape radiomics;
+  2. export PET_Original_FirstOrder_Shape.npz;
+  3. export Mahbod-style ResNet50 PET-MIP features;
+  4. export Mahbod-style DenseNet121 PET-MIP features;
+  5. benchmark them against B1/B2/B3 hotspot/global internal methods.
+
+VISUALISATION
+-------------
+Visualisation remains internal-only and B3-only when --visualise-b3 is used.
+The script now verifies that tile-level annotation outputs are actually saved:
+
+  results/<study_tag>/visualisation_tile_annotation_verification.json
+
+It checks:
+  - B3 top-30 tile-level label CSV exists;
+  - label CSV contains z,y,x, hotspot_rank, phenotype_label and confidence;
+  - PNG/PDF figures exist;
+  - tile overlap audit CSV exists;
+  - phenotype composition CSV exists.
+
+================================================================================
+1. INSTALL PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_run_pre_b4_main_external_methods_visual_verify_patch_v091.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_pre_b4_main.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+================================================================================
+2. RUN FULL PIPELINE WITH REQUESTED EXTERNAL METHODS
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv5_seed2 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 5 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --seed 2 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+3. RESUME WITHOUT RETRAINING
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv5_seed2 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 5 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --seed 2 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --skip-training
+
+================================================================================
+4. VERIFY TILE-LEVEL ANNOTATION OUTPUTS MANUALLY
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv5_seed2"
+export RESULTS_ROOT="results/$STUDY_TAG"
+
+cat "$RESULTS_ROOT/visualisation_tile_annotation_verification.json"
+
+python - <<'PY'
+import json
+import os
+from pathlib import Path
+import pandas as pd
+
+root = Path(os.environ["RESULTS_ROOT"])
+verification_path = root / "visualisation_tile_annotation_verification.json"
+assert verification_path.exists(), f"Missing {verification_path}"
+
+v = json.loads(verification_path.read_text())
+print(json.dumps(v, indent=2))
+
+assert v["status"] == "ok"
+assert v["label_csv_exists"] is True
+assert v["label_rows"] > 0
+assert v["n_png_figures"] > 0
+assert v["tile_overlap_audit_exists"] is True
+assert v["tile_phenotype_composition_exists"] is True
+
+labels = pd.read_csv(v["label_csv"])
+required = {
+    "method", "fold", "patient_id", "hotspot_rank",
+    "z", "y", "x", "phenotype_label", "phenotype_confidence"
+}
+missing = required - set(labels.columns)
+assert not missing, f"Missing tile-level annotation columns: {missing}"
+
+print("\n[OK] Tile-level B3 annotations are saved and figure outputs exist.")
+print("[OK] Label CSV:", v["label_csv"])
+print("[OK] Figure directory:", v["figure_dir"])
+PY
+
+================================================================================
+5. EXPECTED OUTPUTS
+================================================================================
+
+External benchmark files:
+  results/pre_b4_common_cohort_cv5_seed2/external_baselines/
+    PET_Original_FirstOrder_Shape.npz
+    MahbodStyle_ResNet50_PET_MIP.npz
+    MahbodStyle_DenseNet121_PET_MIP.npz
+
+Benchmark:
+  results/pre_b4_common_cohort_cv5_seed2/benchmark/
+
+B3 tile-level annotations:
+  results/pre_b4_common_cohort_cv5_seed2/visualisations/B3_saved_hotspot_labels_top30/
+    b1_b2_b3_hotspot_labels_test_long_all_folds.csv
+
+B3 figures and audits:
+  results/pre_b4_common_cohort_cv5_seed2/visualisations/B3_native_pet_top30/
+    *.png
+    *.pdf
+    legacy_native_hotspot_coordinate_overlap_audit.csv
+    legacy_native_hotspot_phenotype_composition.csv
+    legacy_native_hotspot_figure_audit.csv
+
+Verification:
+  results/pre_b4_common_cohort_cv5_seed2/visualisation_tile_annotation_verification.json
+
+================================================================================
+END
+================================================================================

@@ -1,0 +1,557 @@
+# ============================================================================
+# PET-ONLY HOTSPOT VISUALISATION INPUTS AND COMMANDS FOR EACH CV FOLD
+# Repository: virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4
+# Purpose: generate fold-specific PET-only hotspot figures for held-out patients
+#          using the fold-specific PET-only student checkpoint.
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# IMPORTANT STUDY DESIGN RULES
+# ----------------------------------------------------------------------------
+# 1. Main visualisations should be generated from B3 test patients only in each
+#    held-out fold. B3 is the preferred method because PET--H&E alignment was
+#    fitted on training patients only and frozen before PET-only student training.
+#    B1 and B2 may be plotted as comparative/supplementary controls.
+#
+# 2. A patient must be visualised using the checkpoint trained WITHOUT that
+#    patient: e.g., fold_1 test patients use results/cv/fold_1/B3/student_pet_only.pt.
+#
+# 3. For figures intended to support tumour-versus-normal-oesophagus validation,
+#    PET JSON files must contain BOTH tumour and normal-oesophagus tiles in a
+#    single patient-level file. Do not visualise lesion-only tiles and interpret
+#    this as localisation against normal tissue.
+#
+# 4. The repository's existing scripts/plot_pet_only_hotspots.py produces
+#    qualitative 3-D PET + ranked hotspot images from a PET-only prediction CSV.
+#    It does NOT overlay the manual tumour and normal masks. Formal tumour-versus-
+#    normal validation uses the fold-wise tile_attention_test.csv output from
+#    scripts/validation/export_hotspot_validation_cv.py.
+#
+# 5. The existing plotting script expects a PET NIfTI volume whose voxel grid is
+#    consistent with the Z,Y,X tile coordinates contained in the PET JSON files.
+# ----------------------------------------------------------------------------
+
+
+# ============================================================================
+# SECTION A. REPOSITORY INSTALLATION
+# ============================================================================
+
+# Extract and enter the downloaded repository.
+unzip virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4.zip
+cd virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4
+
+# Create/activate a Python environment as preferred locally, then install.
+python -m pip install --upgrade pip
+python -m pip install -e '.[medical-images]'  # PyRadiomics is not required for visualisation
+
+
+# ============================================================================
+# SECTION B. REQUIRED INPUT FOLDER ARRANGEMENT
+# ============================================================================
+
+# Recommended project arrangement:
+#
+# data/
+# ├── pet_nifti_oesophagus_crop/
+# │   ├── SOG001_pet.nii.gz
+# │   ├── SOG002_pet.nii.gz
+# │   └── ...
+# │
+# ├── tile_embeddings_json/
+# │   └── PET_oesophagus_all/
+# │       ├── SOG001_tile_embeddings.json
+# │       ├── SOG002_tile_embeddings.json
+# │       └── ...
+# │
+# ├── hotspot_validation/
+# │   ├── module1_tiles_oesophagus_all.csv     # created in Section D
+# │   ├── mask_manifest.csv                    # already required for validation
+# │   └── tile_region_assignments.csv          # produced by validation prep
+# │
+# ├── masks/
+# │   ├── tumour/
+# │   │   └── SOG001_tumour.npy
+# │   └── normal_oesophagus/
+# │       └── SOG001_normal.npy
+# │
+# └── splits/
+#     └── cv5_seed0/
+#         └── cv_manifest_long.csv
+#
+# results/
+# └── cv/
+#     ├── fold_1/B3/student_pet_only.pt
+#     ├── fold_2/B3/student_pet_only.pt
+#     ├── fold_3/B3/student_pet_only.pt
+#     ├── fold_4/B3/student_pet_only.pt
+#     └── fold_5/B3/student_pet_only.pt
+#     # B1/B2 checkpoints are retained only for ablation/comparative figures.
+#
+# configs/
+# └── cv/
+#     ├── b3_fold_1.yaml ... b3_fold_5.yaml        # primary B3 figures
+#     ├── b2_fold_1.yaml ... b2_fold_5.yaml        # raw-space ablation
+#     └── b1_fold_1.yaml ... b1_fold_5.yaml        # no H&E-tile-pseudo-label control
+
+
+# ============================================================================
+# SECTION C. REQUIRED INPUT FILE FORMATS
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# C1. PET NIfTI input used as the figure background
+# ----------------------------------------------------------------------------
+# One aligned PET volume per patient. The filename must contain the patient
+# numeric identifier because plot_pet_only_hotspots.py searches for '*001*.nii*'
+# for SOG001, '*002*.nii*' for SOG002, etc.
+#
+# Recommended filenames:
+#   data/pet_nifti_oesophagus_crop/SOG001_pet.nii.gz
+#   data/pet_nifti_oesophagus_crop/SOG002_pet.nii.gz
+#
+# The NIfTI should preferably be an oesophagus-cropped PET volume with background
+# set to zero. This produces a clear visualisation when normal oesophageal tissue
+# is included. The tile coordinate convention must match the plotted volume:
+#   coord = [z, y, x]
+#
+# Do not use a resampled or cropped plotting volume unless the PET tile coordinates
+# were generated in the same voxel grid.
+
+# ----------------------------------------------------------------------------
+# C2. Combined PET embedding JSON for each patient
+# ----------------------------------------------------------------------------
+# Folder:
+#   data/tile_embeddings_json/PET_oesophagus_all/
+#
+# Accepted filenames include:
+#   SOG001_tile_embeddings.json
+#   SOG001_tile_embeddings_pet.json
+#   SOG001.json
+#
+# Format: a JSON list, one record per PET tile. It must include both tumour and
+# normal oesophagus tiles for tumour-versus-normal interpretation.
+#
+# Example structure:
+# [
+#   {
+#     "coord": [100, 95, 0],
+#     "embedding": [0.012, -0.084, 0.115, ... 512 floating point values ...]
+#   },
+#   {
+#     "coord": [100, 100, 0],
+#     "embedding": [0.022, -0.061, 0.105, ... 512 floating point values ...]
+#   }
+# ]
+#
+# Required rules:
+#   - One JSON file per patient.
+#   - Embeddings must be generated by the same PET encoder and preprocessing.
+#   - Current B1/B2/B3 configs expect d_pet_in = 512.
+#   - Tile coordinates must be in [z, y, x] voxel units.
+#   - Include both tumour and normal-oesophagus PET tiles for validation figures.
+
+# ----------------------------------------------------------------------------
+# C3. Five-fold long manifest
+# ----------------------------------------------------------------------------
+# File:
+#   data/splits/cv5_seed0/cv_manifest_long.csv
+#
+# Required format:
+# patient_id,fold,split
+# SOG001,1,test
+# SOG002,1,train
+# SOG003,1,val
+# SOG001,2,train
+# SOG002,2,test
+# ...
+#
+# Every patient should occur once in each fold, and exactly once as held-out test
+# across the complete 5-fold analysis.
+
+# ----------------------------------------------------------------------------
+# C4. Optional tumour/normal mask manifest for formal localisation outputs
+# ----------------------------------------------------------------------------
+# File:
+#   data/hotspot_validation/mask_manifest.csv
+#
+# Format:
+# patient_id,tumour_mask_path,normal_mask_path,pet_volume_path
+# SOG001,data/masks/tumour/SOG001_tumour.npy,data/masks/normal_oesophagus/SOG001_normal.npy,data/pet_suvbw/SOG001_pet.npy
+# SOG002,data/masks/tumour/SOG002_tumour.npy,data/masks/normal_oesophagus/SOG002_normal.npy,data/pet_suvbw/SOG002_pet.npy
+#
+# These masks are for held-out quantitative localisation evaluation. The existing
+# 3-D plot script does not draw these masks directly.
+
+
+# ============================================================================
+# SECTION D. CREATE A VISUALISATION TILE-INCLUSION CSV FROM THE COMBINED PET JSONS
+# ============================================================================
+
+# Explanation:
+# scripts/train_infer.py requires --module1_tiles_csv to load PET tiles. For a
+# PET-only visualisation that lets the student assign attention over the entire
+# tumour + normal oesophagus field, create a loader CSV containing every PET tile
+# in PET_oesophagus_all. Set score=1.0 for every tile; this score is only used for
+# inclusion/reporting during PET-only inference and is NOT the model-derived heat.
+#
+# Output:
+#   data/hotspot_validation/module1_tiles_oesophagus_all.csv
+
+mkdir -p data/hotspot_validation
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+
+pet_dir = Path('data/tile_embeddings_json/PET_oesophagus_all')
+out_csv = Path('data/hotspot_validation/module1_tiles_oesophagus_all.csv')
+rows = []
+
+for path in sorted(pet_dir.glob('*.json')):
+    name = path.stem
+    for suffix in ['_tile_embeddings_pet', '_tile_embeddings(pet)', '_tile_embeddings']:
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    pid = name
+    records = json.loads(path.read_text(encoding='utf-8'))
+    for rec in records:
+        coord = rec.get('coord')
+        if coord is None or len(coord) != 3:
+            continue
+        z, y, x = [int(v) for v in coord]
+        rows.append({'patient_id': pid, 'z': z, 'y': y, 'x': x, 'score': 1.0})
+
+df = pd.DataFrame(rows).drop_duplicates(['patient_id','z','y','x'])
+if df.empty:
+    raise SystemExit('No PET coordinates found; check PET JSON folder and coord field.')
+df.to_csv(out_csv, index=False)
+print(f'[OK] wrote {out_csv} with {len(df)} PET tiles for {df.patient_id.nunique()} patients')
+PY
+
+# Confirm expected format:
+head data/hotspot_validation/module1_tiles_oesophagus_all.csv
+# Expected columns:
+# patient_id,z,y,x,score
+
+
+# ============================================================================
+# SECTION E. CREATE HELD-OUT TEST-TILE CSV INPUT FOR EACH FOLD
+# ============================================================================
+
+# Explanation:
+# scripts/train_infer.py does not read the outer-CV manifest directly. Therefore,
+# provide it with a Module-1-format CSV that contains ONLY held-out test patients
+# from the target fold. Passing --train_frac 1.0 then makes the inference script
+# evaluate every supplied patient without using a new random split.
+#
+# Outputs:
+#   data/hotspot_validation/fold_inputs/fold_1_test_tiles.csv ... fold_5_test_tiles.csv
+
+mkdir -p data/hotspot_validation/fold_inputs
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+tiles = pd.read_csv('data/hotspot_validation/module1_tiles_oesophagus_all.csv')
+cv = pd.read_csv('data/splits/cv5_seed0/cv_manifest_long.csv')
+out_dir = Path('data/hotspot_validation/fold_inputs')
+out_dir.mkdir(parents=True, exist_ok=True)
+
+for fold in sorted(cv['fold'].unique()):
+    test_ids = set(cv.loc[(cv['fold'] == fold) & (cv['split'] == 'test'), 'patient_id'].astype(str))
+    out = tiles[tiles['patient_id'].astype(str).isin(test_ids)].copy()
+    out_file = out_dir / f'fold_{int(fold)}_test_tiles.csv'
+    out.to_csv(out_file, index=False)
+    print(f'[OK] fold {fold}: {len(test_ids)} held-out patients, {len(out)} PET tiles -> {out_file}')
+    if out.empty:
+        raise SystemExit(f'Fold {fold} has no matching test tiles. Check patient IDs.')
+PY
+
+
+# ============================================================================
+# SECTION F. GENERATE PET-ONLY PREDICTION CSVs FOR B3 IN EACH HELD-OUT FOLD
+# ============================================================================
+
+# Explanation:
+# This creates exactly the CSV required by scripts/plot_pet_only_hotspots.py:
+#   pid, pet_coords_zyx, heat_tiles, top3_pet_tiles, ...
+#
+# Each fold uses its own fold-trained B3 PET-only student checkpoint. B3 used
+# fold-specific aligned PET--H&E supervision during training, but H&E and the
+# alignment module are not loaded during this inference step. These are PET-only
+# visualisations.
+#
+# Before running, confirm that the following checkpoints exist:
+#   results/cv/fold_1/B3/student_pet_only.pt ... results/cv/fold_5/B3/student_pet_only.pt
+
+mkdir -p results/visualisations/B3
+
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B3/fold_${fold}
+
+  python scripts/train_infer.py \
+    --data_root ignored \
+    --data_mode json_embeddings \
+    --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+    --module1_tiles_csv data/hotspot_validation/fold_inputs/fold_${fold}_test_tiles.csv \
+    --module1_score_threshold 0.0 \
+    --d_pet_in 512 \
+    --pet_only --skip_hne --skip_rna \
+    --epochs 0 --train_frac 1.0 --seed 0 --device cpu \
+    --ckpt results/cv/fold_${fold}/B3/student_pet_only.pt \
+    --out_csv results/visualisations/B3/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv
+done
+
+# Optional check: each predicted patient must be a test patient in that fold.
+python - <<'PY'
+import pandas as pd
+for fold in range(1, 6):
+    pred = pd.read_csv(f'results/visualisations/B3/fold_{fold}/pet_only_test_predictions_with_tile_subtype.csv')
+    cv = pd.read_csv('data/splits/cv5_seed0/cv_manifest_long.csv')
+    expected = set(cv.loc[(cv.fold == fold) & (cv.split == 'test'), 'patient_id'].astype(str))
+    observed = set(pred['pid'].astype(str))
+    assert observed == expected, f'Fold {fold}: visualised IDs differ from held-out test IDs: {observed ^ expected}'
+    print(f'[OK] fold {fold}: {len(observed)} held-out B3 patient predictions')
+PY
+
+
+# ============================================================================
+# SECTION G. PLOT PET-ONLY B3 HOTSPOTS FOR EACH FOLD
+# ============================================================================
+
+# Explanation:
+# The existing plot script draws:
+#   Panel A: PET voxel-intensity appearance.
+#   Panel B: top-ranked PET-only attention hotspots.
+#   Panel C: optional PET-predicted tile subtype colours from the student output.
+#
+# These PNGs are qualitative PET-only hotspot figures. The manual tumour/normal
+# mask-based numerical validation is produced separately in Section I.
+#
+# Choose --top_k 10 to match the principal hotspot interpretation, or change to
+# --top_k 3 for compact patient examples.
+#
+# IMPORTANT FOR --lesion_threshold:
+# - If data/pet_nifti_oesophagus_crop contains an oesophagus-cropped image whose
+#   background is zero, use --lesion_threshold 0.0 to show non-zero oesophageal
+#   voxels, including low-uptake normal oesophagus.
+# - If it contains a full-field PET image, use --lesion_threshold 0.05 only for a
+#   tumour-focused qualitative figure; normal tissue may not be visible.
+
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B3/fold_${fold}/png
+
+  python scripts/plot_pet_only_hotspots.py \
+    --pred_csv results/visualisations/B3/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv \
+    --nii_folder data/pet_nifti_oesophagus_crop \
+    --out_dir results/visualisations/B3/fold_${fold}/png \
+    --top_k 10 --tile_size 5 \
+    --lesion_threshold 0.0 --lesion_filter_mode any --no_debug
+done
+
+# PNG output pattern:
+# results/visualisations/B3/fold_1/png/SOGxxx_pet_hotspots_top10.png
+# results/visualisations/B3/fold_2/png/SOGxxx_pet_hotspots_top10.png
+# ...
+
+
+# ============================================================================
+# SECTION H. OPTIONAL B1 AND B2 CONTROL VISUALISATIONS FOR EACH FOLD
+# ============================================================================
+
+# Explanation:
+# Use B1 as the controlled comparison without H&E-derived PET-tile pseudo-label
+# supervision. Use B2 as the raw PET--H&E nearest-tile pseudo-label ablation.
+# Keep B1, B2 and B3 figures in separate folders.
+
+mkdir -p results/visualisations/B1
+
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B1/fold_${fold}/png
+
+  python scripts/train_infer.py \
+    --data_root ignored \
+    --data_mode json_embeddings \
+    --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+    --module1_tiles_csv data/hotspot_validation/fold_inputs/fold_${fold}_test_tiles.csv \
+    --module1_score_threshold 0.0 --d_pet_in 512 \
+    --pet_only --skip_hne --skip_rna \
+    --epochs 0 --train_frac 1.0 --seed 0 --device cpu \
+    --ckpt results/cv/fold_${fold}/B1/student_pet_only.pt \
+    --out_csv results/visualisations/B1/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv
+
+  python scripts/plot_pet_only_hotspots.py \
+    --pred_csv results/visualisations/B1/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv \
+    --nii_folder data/pet_nifti_oesophagus_crop \
+    --out_dir results/visualisations/B1/fold_${fold}/png \
+    --top_k 10 --tile_size 5 \
+    --lesion_threshold 0.0 --lesion_filter_mode any --no_debug
+done
+
+
+# ----------------------------------------------------------------------------
+# Optional B2 raw-space ablation visualisations.
+# ----------------------------------------------------------------------------
+mkdir -p results/visualisations/B2
+
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B2/fold_${fold}/png
+
+  python scripts/train_infer.py \
+    --data_root ignored \
+    --data_mode json_embeddings \
+    --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+    --module1_tiles_csv data/hotspot_validation/fold_inputs/fold_${fold}_test_tiles.csv \
+    --module1_score_threshold 0.0 --d_pet_in 512 \
+    --pet_only --skip_hne --skip_rna \
+    --epochs 0 --train_frac 1.0 --seed 0 --device cpu \
+    --ckpt results/cv/fold_${fold}/B2/student_pet_only.pt \
+    --out_csv results/visualisations/B2/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv
+
+  python scripts/plot_pet_only_hotspots.py \
+    --pred_csv results/visualisations/B2/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv \
+    --nii_folder data/pet_nifti_oesophagus_crop \
+    --out_dir results/visualisations/B2/fold_${fold}/png \
+    --top_k 10 --tile_size 5 \
+    --lesion_threshold 0.0 --lesion_filter_mode any --no_debug
+done
+
+
+# ============================================================================
+# SECTION I. FORMAL FOLD-WISE PET ATTENTION OUTPUT FOR TUMOUR/NORMAL VALIDATION
+# ============================================================================
+
+# Explanation:
+# This is NOT required merely to make the qualitative PNGs above. It is required
+# for formal tumour-versus-normal localisation analysis and generates one
+# tile_attention_test.csv per method and fold. These CSVs retain the model heat
+# values and held-out region labels (tumour, normal_clean, boundary_or_mixed).
+#
+# First generate tile-to-mask assignments if not already created.
+
+python scripts/validation/prepare_hotspot_roi_manifest.py \
+  --mask_manifest_csv data/hotspot_validation/mask_manifest.csv \
+  --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+  --out_csv data/hotspot_validation/tile_region_assignments.csv \
+  --tile_size 5,5,5 --coord_mode center --min_overlap 0.50 \
+  --boundary_dilation_voxels 2 --mask_axis_order zyx
+
+# Export fold-specific attention rows and perturbation representations.
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B1=configs/cv/b1_fold_{fold}.yaml::results/cv/fold_{fold}/B1/student_pet_only.pt' \
+  --model 'B2=configs/cv/b2_fold_{fold}.yaml::results/cv/fold_{fold}/B2/student_pet_only.pt' \
+  --model 'B3=configs/cv/b3_fold_{fold}.yaml::results/cv/fold_{fold}/B3/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+  --fractions 0.05,0.10,0.20,0.30 --random_repeats 100 \
+  --input_scope all --candidate_scope all --device cpu --seed 0 \
+  --out_dir results/hotspot_validation/representations
+
+# Key output used for quantitative localisation and any future fold-aware overlay plot:
+#   results/hotspot_validation/representations/B3/fold_1/tile_attention_test.csv
+#   results/hotspot_validation/representations/B3/fold_2/tile_attention_test.csv
+#   ...
+#   results/hotspot_validation/representations/B3/fold_5/tile_attention_test.csv
+#
+# Expected columns include:
+#   method,fold,split,patient_id,z,y,x,heat,region,
+#   tumour_overlap,normal_overlap,clean_normal_overlap,boundary_overlap,
+#   suvmean,suvmax,pet_variance,pet_cv
+#
+# Note: tile_attention_test.csv is the correct fold-held-out attention table for
+# formal tumour-versus-normal analysis. The legacy 3-D visualisation script does
+# not directly accept this table or draw manual tumour/normal outlines.
+
+
+# ============================================================================
+# SECTION J. OUTPUTS TO RETAIN FOR THE MANUSCRIPT/REVIEW RESPONSE
+# ============================================================================
+
+# Retain qualitative PET-only PNG figures:
+#   results/visualisations/B3/fold_*/png/*.png             # primary figures
+#   results/visualisations/B2/fold_*/png/*.png             # raw-space ablation
+#   results/visualisations/B1/fold_*/png/*.png             # no pseudo-label control
+#
+# Retain model-generated prediction CSVs supporting those figures:
+#   results/visualisations/B3/fold_*/pet_only_test_predictions_with_tile_subtype.csv
+#
+# Retain formal fold-specific tile attention tables:
+#   results/hotspot_validation/representations/B3/fold_*/tile_attention_test.csv
+#
+# In the figure legend state:
+#   - Images show PET-only student attention for patients held out from the
+#     relevant training fold.
+#   - B3 attention is produced using PET data only at inference; H&E informs
+#     training through a train-fold-fitted, frozen aligned space only.
+#   - Tumour and normal masks are evaluation annotations and are not used as
+#     input selection in the primary attention export (input_scope=all).
+#   - Qualitative visualisations are illustrative; population-level localisation
+#     evidence must be reported using the quantitative validation outputs.
+# ============================================================================
+
+# ============================================================================
+# SECTION K. EXPERIMENTAL B4a AND B4b PET-ONLY HOTSPOT VISUALISATIONS
+# ============================================================================
+# B4a and B4b are experimental comparisons to B3.
+#   B4a: PET pseudo-RGB -> frozen CONCH features -> PET adapter/attention.
+#   B4b: compact PET-only student distilled from B4a.
+# Neither visualisation supports direct PET-to-H&E spatial correspondence.
+
+# ----------------------------------------------------------------------------
+# K1. B4a visualisation from the fold-wise CONCH-anchored attention export
+# ----------------------------------------------------------------------------
+# Run the B4a validation export first (see the real-data B4 runbook). It writes:
+# results/hotspot_validation/representations/B4a/fold_<n>/tile_attention_test.csv
+# Each CSV contains held-out-patient B4a PET-only attention values.
+
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B4a/fold_${fold}/png
+  python scripts/b4/plot_b4a_pet_hotspots.py \
+    --attention_csv results/hotspot_validation/representations/B4a/fold_${fold}/tile_attention_test.csv \
+    --pet_volume_folder data/pet_nifti_oesophagus_crop \
+    --out_dir results/visualisations/B4a/fold_${fold}/png \
+    --top_k 10 --volume_axis_order xyz
+done
+
+# If PET display volumes are .npy arrays already stored in [z,y,x] order, use:
+#   --volume_axis_order zyx
+# B4a output PNG pattern:
+#   results/visualisations/B4a/fold_1/png/SOGxxx_b4a_pet_hotspots_top10.png
+
+# ----------------------------------------------------------------------------
+# K2. B4b compact-student hotspot visualisation using the existing plot pathway
+# ----------------------------------------------------------------------------
+# B4b uses the same compact PET student inference interface as B1-B3. Use the
+# combined tumour+normal PET embeddings for localisation-oriented figures.
+
+mkdir -p results/visualisations/B4b
+for fold in 1 2 3 4 5; do
+  mkdir -p results/visualisations/B4b/fold_${fold}/png
+  python scripts/train_infer.py \
+    --data_root ignored --data_mode json_embeddings \
+    --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+    --module1_tiles_csv data/hotspot_validation/fold_inputs/fold_${fold}_test_tiles.csv \
+    --module1_score_threshold 0.0 --d_pet_in 512 \
+    --pet_only --skip_hne --skip_rna --epochs 0 --train_frac 1.0 \
+    --seed 0 --device cpu \
+    --ckpt results/cv/fold_${fold}/B4b/student_pet_only.pt \
+    --out_csv results/visualisations/B4b/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv
+  python scripts/plot_pet_only_hotspots.py \
+    --pred_csv results/visualisations/B4b/fold_${fold}/pet_only_test_predictions_with_tile_subtype.csv \
+    --nii_folder data/pet_nifti_oesophagus_crop \
+    --out_dir results/visualisations/B4b/fold_${fold}/png \
+    --top_k 10 --tile_size 5 --lesion_threshold 0.0 --lesion_filter_mode any --no_debug
+done
+
+# ----------------------------------------------------------------------------
+# K3. Figure comparison recommendation
+# ----------------------------------------------------------------------------
+# For a representative held-out patient, show B3, B4a and B4b PET-only maps
+# side-by-side. Population-level validation must still be based on the exported
+# faithfulness, localisation and H&E-concordance result tables, not visual
+# impressions. B4a should be labelled as CONCH-anchored transfer and B4b as the
+# compact distilled deployment model.

@@ -1,0 +1,35 @@
+# B4a: mask-grid CONCH-anchored PET adapter.
+# PET candidate coordinates are re-extracted from PET/multilabel-mask space.
+experiment_name: b4a_maskgrid_conch_anchored_pet_adapter
+paths:
+  pet_conch_json_folder: data/b4/REPLACE_TAG/tile_embeddings_json/PET_CONCH
+  hne_conch_json_folder: data/b4/REPLACE_TAG/tile_embeddings_json/HNE_CONCH
+  split_manifest: data/splits/REPLACE_PREB4/fold_1.csv
+  out_dir: results/REPLACE_TAG/fold_1/B4a
+model:
+  d_conch_in: 512
+  d_latent: 32
+  hidden_dim: 256
+  dropout: 0.10
+training:
+  device: cpu
+  seed: 0
+  epochs: 250
+  lr: 0.001
+  weight_decay: 0.01
+  temperature: 0.07
+  anchor_mse_weight: 0.10
+preprocessing:
+  candidate_grid: mask_aligned_original_pet_mask_space
+  pet_representation: orthogonal_pet_pseudo_rgb
+  pet_channels: [axial, coronal, sagittal]
+  suv_clip: [0.0, 15.0]
+  patch_size_voxels: 33
+  conch_image_size: 224
+  conch_model: conch_ViT-B-16
+  conch_embedding_mode: projected_normalized
+  conch_encoder_frozen: true
+claims:
+  spatial_pet_hne_correspondence: false
+  tumour_normal_validation: ROI_restricted_attention_enrichment
+  status: experimental_comparator

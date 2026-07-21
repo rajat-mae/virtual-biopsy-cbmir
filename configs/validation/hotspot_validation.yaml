@@ -1,0 +1,63 @@
+protocol:
+  name: held_out_hotspot_validation_cv5
+  interpretation: histopathology_informed_pet_hotspots_not_spatial_biopsy_validation
+  outer_cv_manifest: data/splits/cv5_seed0/cv_manifest_long.csv
+  methods:
+  - B1
+  - B2
+  - B3
+  primary_method: B3
+mask_localisation:
+  mask_manifest_csv: data/hotspot_validation/mask_manifest.csv
+  tile_size_zyx:
+  - 5
+  - 5
+  - 5
+  coordinate_interpretation: center
+  mask_axis_order: zyx
+  minimum_tile_mask_overlap: 0.5
+  tumour_boundary_dilation_voxels: 2
+  input_scope_primary: all
+  candidate_scope_primary: all
+  primary_top_attention_fraction: 0.1
+  minimum_tumour_and_clean_normal_tiles: 2
+retrieval_faithfulness:
+  deletion_fractions:
+  - 0.05
+  - 0.1
+  - 0.2
+  - 0.3
+  primary_fraction: 0.1
+  controls:
+  - low_attention
+  - matched_random
+  - high_suv_if_pet_volume_available
+  random_repetitions: 100
+  primary_endpoint: mAP@5_drop_high_attention_minus_random
+  secondary_endpoints:
+  - nDCG@5
+  - mMV@5
+  - MRR@5
+  - Precision@5
+  - Recall@5
+hne_concordance:
+  spatial_registration_available: false
+  independent_target_requirement: do_not_use_weak_pseudolabels_used_in_B2_or_B3_training_as_confirmatory_targets
+  phenotype_csv: data/hotspot_validation/hne_validation_phenotypes.csv
+  continuous_features:
+  - tumour_cell_fraction
+  - stromal_fraction
+  - lymphocyte_density
+  - necrosis_fraction
+  primary_endpoint: spearman_similarity_agreement_z_top_subset_minus_z_random_subset
+  representations:
+  - z_top_subset
+  - z_low_subset
+  - z_random_subset
+  - z_hot_full
+  - z_global_full
+statistics:
+  bootstrap_replicates: 2000
+  paired_randomisation_draws: 10000
+  multiple_testing_correction: benjamini_hochberg_fdr
+  seed: 0

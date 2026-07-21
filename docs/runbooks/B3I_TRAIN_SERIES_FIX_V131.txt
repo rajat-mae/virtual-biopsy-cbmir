@@ -1,0 +1,71 @@
+# B3i patch v1.3.1: fix `r.pet_path` Series error
+
+## Cause
+
+The failed line:
+
+```python
+pet=load_nii(Path(r.pet_path)); seg=load_nii(Path(r.seg_path))
+```
+
+received `r.pet_path` as a pandas `Series`, not a string. That happens when the dataset lookup returns more than one row for a patient, or when attribute access is used on a non-scalar pandas object.
+
+## Fix
+
+The patched training script:
+
+- removes duplicate manifest rows per `patient_id`;
+- stores one scalar row per patient;
+- uses `r["pet_path"]` and `r["seg_path"]`;
+- adds a scalar-safety helper;
+- saves `data_audit.csv` and `duplicate_volume_manifest_rows_removed.csv` per fold.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+cp scripts/implicit_b3/train_b3i_implicit.py \
+   scripts/implicit_b3/train_b3i_implicit.py.before_v131
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3i_train_series_fix_v131.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_implicit.py
+```
+
+## Inspect the manifest
+
+```bash
+python - <<'PY'
+import pandas as pd
+m = pd.read_csv("data/pre_b4_fair_treatment_cv5_seed2/b3i/b3i_volume_manifest.csv")
+print(m["status"].value_counts(dropna=False))
+print("duplicate patient rows:", m["patient_id"].duplicated().sum())
+print(m[m["patient_id"].duplicated(keep=False)][["patient_id","status","pet_path","seg_path"]].head(30).to_string(index=False))
+PY
+```
+
+## Rerun
+
+```bash
+python scripts/implicit_b3/run_b3i_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --prototype-counts 2,3,4,5,6 \
+  --epochs 80 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## Verify after fold 1 starts
+
+```bash
+cat results/pre_b4_fair_treatment_cv5_seed2/internal_cv_b3i/fold_1/data_audit.csv
+```

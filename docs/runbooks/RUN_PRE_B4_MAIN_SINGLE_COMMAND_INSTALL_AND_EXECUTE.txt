@@ -1,0 +1,257 @@
+================================================================================
+SINGLE-COMMAND PRE-B4 PIPELINE INSTALLATION AND RUN
+B1/B2/B3 + PET-ADAPTED BASELINES + HOTSPOT VALIDATION
+Current repository: ~/projects/vb_b4
+================================================================================
+
+WHAT IS INCLUDED
+----------------
+The patch adds:
+
+  scripts/run_pre_b4_main.py
+      One command orchestrates:
+        - destructive removal of previous generated results;
+        - label-1 tumour / label-2 normal mask preparation with failed-case skip;
+        - complete-case cohort construction before splitting;
+        - new five-fold B1/B2/B3 training;
+        - B3 leakage and pseudo-label-coverage audits;
+        - PET-MIP CNN and PET-radiomics baseline comparisons;
+        - strict same-patient evaluation;
+        - tumour/normal localisation, deletion faithfulness and independent
+          H&E-concordance validation;
+        - optional visualisation and final archiving.
+
+  scripts/prepare_multilabel_pet_inputs.py
+      Includes --skip_failures support required by the single-entry pipeline.
+
+SCIENTIFIC DESIGN
+-----------------
+This is a NEW clean experiment. The script constructs one common cohort that
+has all inputs required for B1/B2/B3, PET-adapted baselines and hotspot
+validation. Failed cases are excluded BEFORE the five-fold split is generated.
+Thus all compared methods use identical patients.
+
+Source inputs are preserved; previous generated results are deleted only when
+you explicitly pass:
+    --reset-results --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+1. INSTALL THE PATCH IN THE CURRENT REPOSITORY
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_main_patch_v057.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py
+
+python scripts/run_pre_b4_main.py --help | sed -n '1,140p'
+
+================================================================================
+2. INSTALL OPTIONAL PYRADIOMICS ENVIRONMENT ONCE
+================================================================================
+
+# PET radiomics is included in the final external-baseline comparison.
+# Keep it separate from the working vb_b4 environment.
+
+conda create -n vb_radiomics python=3.10 pip -y
+conda activate vb_radiomics
+
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install \
+  'numpy==1.26.4' \
+  'pandas>=2.0,<3' \
+  'scipy>=1.10,<2' \
+  'PyYAML>=6.0' \
+  'SimpleITK>=2.3'
+
+python -m pip install --no-build-isolation 'pyradiomics==3.0.1'
+python -c "import radiomics; print('[OK] PyRadiomics:', radiomics.__version__)"
+
+conda deactivate
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+================================================================================
+3. CONFIRM REQUIRED SOURCE INPUT LOCATIONS
+================================================================================
+
+# This command assumes the source data are located as follows:
+#
+#   data/source_manifests/pet_manifest_multilabel_resolved.csv
+#       columns: patient_id, pet_path, mask_path
+#       segmentation: label 1=tumour, label 2=normal oesophagus
+#
+#   data/clinical_labels.csv
+#   data/module1_tiles_common.csv
+#   data/tile_embeddings_json/PET
+#   data/tile_embeddings_json/PET_normal
+#   data/tile_embeddings_json/hne
+#   data/hotspot_validation/hne_validation_phenotypes.csv
+#
+# H&E phenotype CSV must contain patient_id and the independent validation
+# feature columns specified in the run command below.
+
+ls data/source_manifests/pet_manifest_multilabel_resolved.csv
+ls data/clinical_labels.csv
+ls data/module1_tiles_common.csv
+ls data/tile_embeddings_json/PET | head
+ls data/tile_embeddings_json/PET_normal | head
+ls data/tile_embeddings_json/hne | head
+ls data/hotspot_validation/hne_validation_phenotypes.csv
+
+================================================================================
+4. RUN A ONE-FOLD SOFTWARE/DATA SMOKE TEST FIRST
+================================================================================
+
+# This creates a new common cohort and split, then trains one-epoch B1/B2/B3
+# for fold 1 only. It deletes previous generated results because you requested
+# a clean restart. Source inputs are not deleted.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+# Review generated eligibility exclusions before running full training:
+column -s, -t < data/pre_b4_common_cohort_seed0/excluded_patients_with_reasons.csv | less -S
+cat data/pre_b4_common_cohort_seed0/complete_case_cohort_summary.json
+
+================================================================================
+5. RUN THE COMPLETE PRE-B4 EXPERIMENT WITH ONE COMMAND
+================================================================================
+
+# FINAL_EPOCHS is initially set here to 1000 to match the current B1/B2/B3
+# configuration convention. Keep the same value across all methods.
+#
+# The command resets the earlier smoke outputs and reruns from clean source data.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+6. OPTIONAL FAST DRY SETUP WITHOUT PET RADIOMICS OR HOTSPOT VALIDATION
+================================================================================
+
+# Use only for software debugging. Do not report its outputs as the final
+# pre-B4 experiment.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_debug \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --tumour-label 1 --normal-label 2 --windows-drive-map D=/mnt/d \
+  --device cpu --final-epochs 1 --alignment-epochs 1 \
+  --skip-radiomics --skip-hotspot-validation \
+  --reset-results --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+7. FINAL OUTPUT LOCATIONS
+================================================================================
+
+The full run writes:
+
+  Common cohort and exclusions:
+    data/pre_b4_common_cohort_seed0/
+      complete_case_eligibility_audit.csv
+      excluded_patients_with_reasons.csv
+      common_patient_ids.csv
+      complete_case_cohort_summary.json
+      clinical_labels_common.csv
+      module1_tiles_common.csv
+      pet_manifest_label1_common.csv
+      mask_manifest_label1_label2_common.csv
+
+  New five-fold splits:
+    data/splits/pre_b4_common_cohort_seed0_cv5/
+
+  B1/B2/B3 models and internal embeddings:
+    results/pre_b4_common_cohort_seed0/internal_cv/
+
+  PET-adapted external baselines:
+    results/pre_b4_common_cohort_seed0/external_baselines/
+
+  Internal + external retrieval comparison:
+    results/pre_b4_common_cohort_seed0/benchmark_internal_external/
+      cv_metrics_summary.csv
+      cv_pairwise_significance.csv
+      subgroup_metrics_summary.csv
+      subgroup_pairwise_significance.csv
+      method_coverage_by_fold.csv
+
+  Hotspot validity:
+    results/pre_b4_common_cohort_seed0/hotspot_validation/evaluation/
+      faithfulness/
+      localisation/
+      hne_concordance/
+
+  Final completion status:
+    results/pre_b4_common_cohort_seed0/PRE_B4_COMPLETION_STATUS.json
+
+  Metadata archive:
+    pre_b4_common_cohort_seed0_results_metadata.tar.gz
+
+================================================================================
+IMPORTANT CLAIM BOUNDARIES
+================================================================================
+
+- This clean rerun replaces the earlier incomplete same-patient baseline attempt.
+- It may have fewer patients than the former 94-patient internal comparison,
+  because all methods and validations now share one complete-case cohort.
+- PET-MIP baselines are PET-adapted transfer comparators, not exact reproduction
+  of non-PET literature datasets.
+- Tumour-versus-normal validation is ROI-restricted to segmentation labels 1 and
+  2; it does not prove spatial microscopic correspondence or biopsy validity.
+- Do not begin B4 until the final PRE_B4_COMPLETION_STATUS.json exists and the
+  retrieval/validation outputs have been scientifically reviewed.
+
+================================================================================
+END
+================================================================================

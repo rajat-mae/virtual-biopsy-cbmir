@@ -1,0 +1,124 @@
+================================================================================
+PATCH v1.0.2: JSON-GRID-FAITHFUL HOTSPOT PLOTTER
+================================================================================
+
+This is the correction for the repeated grey-panel problem.
+
+ROOT CAUSE
+----------
+The previous plotters gated saved hotspot coordinates against a thresholded PET
+mask. If the NIfTI axis convention or crop convention differs from the saved PET
+JSON coordinate convention, every saved top-k hotspot can be removed before it is
+painted. This is why the panels remain grey even though hotspot labels exist.
+
+FIX
+---
+Use the PET embedding JSON coordinates as the visual support.
+
+The new plotter:
+  1. loads PET tile coordinates from the lesion PET JSON;
+  2. displays the PET panel using those same JSON tile blocks, coloured by
+     original PET values sampled from the NIfTI;
+  3. displays B1/B2/B3 panels using the same JSON tile grid in grey;
+  4. overlays saved top-k hotspot labels directly on that grid;
+  5. does not remove labels because of PET threshold-mask mismatch.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_json_grid_hotspot_plotter_v102.zip"
+
+cp scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+   scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py.before_v102 || true
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RERUN PLOTTER
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_json_grid"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order auto \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+3. DEBUG SOG030
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_debug" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order auto \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+4. VERIFY
+================================================================================
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+coord = pd.read_csv(out / "legacy_native_hotspot_coordinate_overlap_audit.csv")
+comp = pd.read_csv(out / "legacy_native_hotspot_phenotype_composition.csv")
+pct = pd.read_csv(out / "panelc_subclass_percentages.csv")
+
+print("\nFigure audit:")
+print(fig[["patient_id", "status", "n_json_context_tiles", "n_topk_label_rows", "n_topk_tiles_painted"]].head(20).to_string(index=False))
+
+print("\nCoordinate audit:")
+print(coord[["patient_id", "method", "hotspot_rank", "z", "y", "x", "coord_in_pet_json", "phenotype_label"]].head(40).to_string(index=False))
+
+print("\nPhenotype composition:")
+print(comp.head(20).to_string(index=False))
+
+print("\nSubclass percentages:")
+print(pct.head(20).to_string(index=False))
+
+assert (fig["status"] == "plotted").any()
+assert (fig["n_topk_tiles_painted"] > 0).any()
+
+print("\n[OK] JSON-grid plotter painted saved top-k hotspot labels.")
+PY
+
+================================================================================
+END
+================================================================================

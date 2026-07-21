@@ -1,0 +1,439 @@
+================================================================================
+CURRENT REPOSITORY ADDENDUM: MULTI-LABEL PET SEGMENTATION INPUTS
+LABEL 1 = LESION/TUMOUR ROI; LABEL 2 = NORMAL OESOPHAGUS ROI
+Repository: ~/projects/vb_b4
+Environment: Conda environment vb_b4
+Purpose: Use a source pet_manifest.csv whose PET and segmentation files live in
+         different source directories and whose single segmentation volume stores
+         lesion as label 1 and normal oesophagus as label 2.
+================================================================================
+
+WHAT THIS CHANGES
+-----------------
+The existing repository assumed:
+  - PET baselines receive a binary lesion mask through mask_path.
+  - Hotspot localisation receives separate tumour_mask_path and normal_mask_path.
+
+Your input convention is different:
+  - pet_path points to the original PET volume.
+  - mask_path points to ONE multi-label segmentation volume.
+  - segmentation label 1 = lesion/tumour ROI.
+  - segmentation label 2 = normal oesophagus ROI.
+  - PET and segmentation may be located in different directories.
+  - The uploaded source paths use Windows-style D:\... paths while the workflow
+    runs in WSL.
+
+The v0.5.5 patch adds:
+  scripts/prepare_multilabel_pet_inputs.py
+      Converts Windows D:\ paths to /mnt/d paths; splits the multi-label mask
+      into binary tumour and normal NIfTI masks; creates downstream manifests.
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py
+      Creates illustrative PET hotspot overlays with lesion label-1 and normal
+      oesophagus label-2 contours.
+  patched scripts/baselines/extract_pet_mip_backbone.py
+      Supports --mask_label 1 when working directly from a multi-label mask.
+  patched scripts/baselines/extract_pet_radiomics.py
+      Supports --mask_label 1 when working directly from a multi-label mask.
+
+CRITICAL COHORT RULE
+--------------------
+Your PET manifest must overlap the CURRENT locked 94-patient CV manifest. Do not
+proceed to baseline comparison if there is no overlap. Keep the B1/B2/B3 outputs
+and folds unchanged; the derived masks/manifests are only for PET baselines,
+hotspot validation and B4 raw-PET processing.
+
+CRITICAL HOTSPOT-LOCALISATION RULE
+----------------------------------
+Having label-1 and label-2 masks is necessary but not sufficient for tumour-versus-
+normal localisation. For B1/B2/B3 hotspot validation, the PET embedding JSON folder
+must also contain PET tiles spanning BOTH label-1 tumour and label-2 normal
+regions. A lesion-only PET JSON can be overlaid for illustration, but cannot test
+whether attention preferentially selects lesion over normal oesophagus.
+
+================================================================================
+SECTION 0. APPLY THE MULTI-LABEL PATCH TO YOUR CURRENT SHORT-PATH REPOSITORY
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+# Download/copy vb_b4_multilabel_label1_label2_patch_v055.zip into your Windows
+# Downloads folder, then apply only the amended/new scripts to the existing repo.
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_multilabel_label1_label2_patch_v055.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+chmod +x scripts/prepare_multilabel_pet_inputs.py
+chmod +x scripts/validation/plot_hotspots_with_multilabel_segmentation.py
+
+python -m py_compile \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  scripts/baselines/extract_pet_mip_backbone.py \
+  scripts/baselines/extract_pet_radiomics.py
+
+echo "[OK] Multi-label label-1/label-2 patch installed."
+
+================================================================================
+SECTION 1. COPY THE SOURCE MANIFEST AND AUDIT IT BEFORE USE
+================================================================================
+
+mkdir -p data/source_manifests data/baselines data/hotspot_validation data/b4
+
+# Edit this to point to your real saved copy of pet_manifest.csv.
+export SOURCE_MANIFEST_ORIGINAL="/PATH/TO/YOUR/pet_manifest.csv"
+cp "$SOURCE_MANIFEST_ORIGINAL" data/source_manifests/pet_manifest_multilabel_source.csv
+
+# Your manifest may contain paths such as D:\data\cohort_2_OAC\PET\... and
+# D:\data\cohort_2_OAC\SEG\.... In WSL these resolve through /mnt/d.
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_source.csv"
+export DRIVE_MAP="D=/mnt/d"
+
+# This audit checks duplicate patient IDs, locked-CV overlap and path resolution.
+# It does not modify the original manifest.
+python - <<'PY'
+from pathlib import Path
+import re
+import pandas as pd
+
+SOURCE = Path('data/source_manifests/pet_manifest_multilabel_source.csv')
+CV = Path('data/splits/cv5_seed0/cv_manifest_long.csv')
+OUT = Path('data/source_manifests/audit')
+OUT.mkdir(parents=True, exist_ok=True)
+
+def read(path):
+    for enc in ['utf-8','utf-8-sig','cp1252','latin1']:
+        try:
+            return pd.read_csv(path, encoding=enc)
+        except UnicodeDecodeError:
+            pass
+    raise RuntimeError(f'Cannot read {path}')
+
+def wsl_path(raw):
+    text = str(raw).strip()
+    m = re.match(r'^([A-Za-z]):[\\/](.*)$', text)
+    if m:
+        return Path(f'/mnt/{m.group(1).lower()}') / m.group(2).replace('\\','/')
+    return Path(text)
+
+src = read(SOURCE)
+required = {'patient_id','pet_path','mask_path'}
+assert required.issubset(src.columns), f'Manifest missing columns: {sorted(required-set(src.columns))}'
+src['patient_id'] = src['patient_id'].astype(str)
+src['pet_path_wsl'] = src['pet_path'].map(lambda x: str(wsl_path(x)))
+src['mask_path_wsl'] = src['mask_path'].map(lambda x: str(wsl_path(x)))
+src['pet_exists_wsl'] = src['pet_path_wsl'].map(lambda x: Path(x).exists())
+src['mask_exists_wsl'] = src['mask_path_wsl'].map(lambda x: Path(x).exists())
+src.to_csv(OUT/'source_manifest_with_wsl_paths.csv', index=False)
+
+duplicates = src[src.duplicated('patient_id', keep=False)].sort_values('patient_id')
+duplicates.to_csv(OUT/'duplicate_patient_rows_to_resolve.csv', index=False)
+print(f'[INFO] source rows={len(src)}, unique patient IDs={src.patient_id.nunique()}')
+print(f'[INFO] duplicate rows requiring review={len(duplicates)}')
+if len(duplicates):
+    print(duplicates[['patient_id','pet_path','mask_path']].to_string(index=False))
+
+cv = read(CV)
+locked = set(cv['patient_id'].astype(str).unique())
+source_ids = set(src['patient_id'])
+overlap = sorted(locked & source_ids)
+missing = sorted(locked - source_ids)
+print(f'\n[INFO] locked CV patients={len(locked)}')
+print(f'[INFO] source-manifest overlap with locked CV={len(overlap)}')
+print(f'[INFO] locked patients missing from source manifest={len(missing)}')
+print('[INFO] first overlapping IDs:', overlap[:15])
+print('[INFO] first missing locked IDs:', missing[:15])
+pd.DataFrame({'patient_id': overlap}).to_csv(OUT/'locked_cv_source_manifest_overlap.csv', index=False)
+pd.DataFrame({'patient_id': missing}).to_csv(OUT/'locked_cv_missing_from_source_manifest.csv', index=False)
+
+if not overlap:
+    raise SystemExit('[FAIL] No overlap between the source PET manifest and the current locked CV cohort. Do not run baseline comparison.')
+if missing:
+    raise SystemExit('[FAIL] Source PET manifest does not cover all locked CV patients. Add/correct PET and segmentation rows before baseline comparison.')
+if len(duplicates):
+    raise SystemExit('[FAIL] Resolve duplicate patient rows first; use only one verified PET/segmentation pair per patient.')
+if not src[src.patient_id.isin(locked)]['pet_exists_wsl'].all() or not src[src.patient_id.isin(locked)]['mask_exists_wsl'].all():
+    raise SystemExit('[FAIL] One or more locked patient PET/segmentation paths do not resolve in WSL. Check D=/mnt/d mount and filenames.')
+print('\n[OK] Manifest covers the locked cohort, has no duplicates, and source paths resolve in WSL.')
+PY
+
+# If the audit stops due to duplicates, edit a resolved copy rather than the
+# original source file:
+#   cp "$SOURCE_MANIFEST" data/source_manifests/pet_manifest_multilabel_resolved.csv
+#   nano data/source_manifests/pet_manifest_multilabel_resolved.csv
+# Then set:
+#   export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+# and rerun the audit above.
+
+================================================================================
+SECTION 2. SPLIT LABEL 1 AND LABEL 2 INTO DOWNSTREAM BINARY MASKS/MANIFESTS
+================================================================================
+
+# This step does NOT alter original PET or segmentation files. It writes derived:
+#   label-1 lesion/tumour binary masks for PET radiomics/PET-MIP baselines;
+#   label-2 normal-oesophagus binary masks for hotspot localisation;
+#   WSL-resolved manifest files for downstream scripts.
+
+mkdir -p data/derived_masks/label1_lesion_label2_normal
+
+python scripts/prepare_multilabel_pet_inputs.py \
+  --source_manifest_csv "$SOURCE_MANIFEST" \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tumour_label 1 \
+  --normal_label 2 \
+  --windows_drive_map "$DRIVE_MAP" \
+  --require_normal \
+  --check_affine \
+  --out_mask_root data/derived_masks/label1_lesion_label2_normal \
+  --baseline_manifest_csv data/baselines/pet_manifest_cv5_94_lesion_label1.csv \
+  --hotspot_manifest_csv data/hotspot_validation/mask_manifest_label1_label2.csv \
+  --b4_volume_manifest_csv data/b4/pet_volume_manifest_label1_label2.csv
+
+# Review outputs.
+head -n 5 data/baselines/pet_manifest_cv5_94_lesion_label1.csv
+head -n 5 data/hotspot_validation/mask_manifest_label1_label2.csv
+head -n 5 data/b4/pet_volume_manifest_label1_label2.csv
+column -s, -t < data/derived_masks/label1_lesion_label2_normal/multilabel_mask_preparation_audit.csv | less -S
+
+# Derived output meanings:
+# data/baselines/pet_manifest_cv5_94_lesion_label1.csv
+#   mask_path is now a BINARY lesion-only mask; safe for radiomics and PET-MIP.
+# data/hotspot_validation/mask_manifest_label1_label2.csv
+#   provides separate tumour_mask_path and normal_mask_path, plus original PET.
+# data/b4/pet_volume_manifest_label1_label2.csv
+#   provides original quantitative PET paths for CONCH pseudo-RGB rendering.
+
+================================================================================
+SECTION 3. PET-ADAPTED BASELINES USING LESION LABEL 1 ONLY
+================================================================================
+
+# Option A (recommended): run downstream baseline scripts using the generated
+# binary lesion-label-1 manifest. No --mask_label is needed because mask_path
+# already points to a lesion-only binary NIfTI.
+
+export EXT_ROOT="results/external_baselines_cv5_94_pre_b4"
+mkdir -p "$EXT_ROOT/frozen" "$EXT_ROOT/logs"
+
+# Frozen PET-MIP ResNet50 and DenseNet121 baselines.
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94_lesion_label1.csv \
+  --model resnet50 \
+  --out_npz "$EXT_ROOT/frozen/MahbodStyle_ResNet50_PET_MIP_label1.npz" \
+  --device cpu \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_resnet50_label1.log"
+
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94_lesion_label1.csv \
+  --model densenet121 \
+  --out_npz "$EXT_ROOT/frozen/MahbodStyle_DenseNet121_PET_MIP_label1.npz" \
+  --device cpu \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_densenet121_label1.log"
+
+# Optional ViT control.
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94_lesion_label1.csv \
+  --model vit_b_16 \
+  --out_npz "$EXT_ROOT/frozen/Torchvision_ViT_B16_PET_MIP_label1.npz" \
+  --device cpu \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_vit_b16_label1.log"
+
+# Option B (implemented but secondary): you may run PET-MIP directly from the
+# original multi-label source segmentation by adding --mask_label 1. The output
+# should match the binary-mask protocol if paths and image geometry are identical.
+# python scripts/baselines/extract_pet_mip_backbone.py \
+#   --manifest_csv "$SOURCE_MANIFEST" --mask_label 1 --model resnet50 \
+#   --out_npz "$EXT_ROOT/frozen/MahbodStyle_ResNet50_PET_MIP_direct_label1.npz" --device cpu
+
+# -----------------------------------------------------------------------------
+# PET radiomics in the separate optional environment (recommended binary-mask path)
+# -----------------------------------------------------------------------------
+# Activate your previously created vb_radiomics environment. If it has not been
+# created, follow the PyRadiomics installation section of the external-baseline
+# runbook first.
+
+conda deactivate
+conda activate vb_radiomics
+cd "$HOME/projects/vb_b4"
+
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "$EXT_ROOT/fold_${FOLD}"
+  PYTHONPATH="$HOME/projects/vb_b4/src" python scripts/baselines/extract_pet_radiomics.py \
+    --manifest_csv data/baselines/pet_manifest_cv5_94_lesion_label1.csv \
+    --splits_csv "data/splits/cv5_seed0/fold_${FOLD}.csv" \
+    --fit_split train \
+    --params_yaml configs/baselines/pet_radiomics_suvbw_example.yaml \
+    --out_npz "$EXT_ROOT/fold_${FOLD}/PET_radiomics_label1.npz" \
+    2>&1 | tee "$EXT_ROOT/logs/pet_radiomics_label1_fold_${FOLD}.log"
+done
+
+# Direct multi-label alternative supported by the patch:
+# add --mask_label 1 and use the resolved original manifest; do not mix direct
+# and derived-mask runs in the same reported analysis.
+
+conda deactivate
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+================================================================================
+SECTION 4. RUN B1/B2/B3 VERSUS PET-ADAPTED BASELINES WITH LABEL-1 LESION MASKS
+================================================================================
+
+# This comparison reuses completed B1/B2/B3 outputs. PET radiomics and PET-MIP
+# inputs are now explicitly lesion-label-1-only. B3_hotspot remains the declared
+# reference method.
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'PET_radiomics_label1=results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics_label1.npz' \
+  --method 'PET_MIP_ResNet50_label1=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP_label1.npz' \
+  --method 'PET_MIP_DenseNet121_label1=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP_label1.npz' \
+  --fitted_methods B3_hotspot,B3_global,B2_hotspot,B1_hotspot,PET_radiomics_label1 \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4_LABEL1_LESION
+
+================================================================================
+SECTION 5. FORMAL TUMOUR-VERSUS-NORMAL LOCALISATION USING LABEL 1 AND LABEL 2
+================================================================================
+
+# Label semantics in this validation:
+#   tumour_mask_path = derived binary mask from source segmentation value == 1
+#   normal_mask_path = derived binary mask from source segmentation value == 2
+# Both masks were created from the SAME original segmentation and therefore are
+# aligned by construction. PET remains the original PET path from its own source
+# directory.
+
+# REQUIRED PET EMBEDDING SCOPE:
+# Set this to a PET JSON directory containing BOTH tumour and normal oesophagus
+# tiles. If it contains lesion-only tiles, stop after visualisation; do not report
+# tumour-versus-normal localisation statistics.
+export BROAD_PET_JSON_DIR="data/tile_embeddings_json/PET_oesophagus_all"
+
+python scripts/validation/prepare_hotspot_roi_manifest.py \
+  --mask_manifest_csv data/hotspot_validation/mask_manifest_label1_label2.csv \
+  --pet_json_folder "$BROAD_PET_JSON_DIR" \
+  --out_csv data/hotspot_validation/tile_region_assignments_label1_label2.csv \
+  --tile_size 5,5,5 \
+  --coord_mode center \
+  --min_overlap 0.50 \
+  --boundary_dilation_voxels 2 \
+  --mask_axis_order xyz
+
+# Verify that held-out-evaluable tumour AND clean-normal tiles exist.
+python - <<'PY'
+import pandas as pd
+x = pd.read_csv('data/hotspot_validation/tile_region_assignments_label1_label2.csv')
+counts = x.pivot_table(index='patient_id', columns='region', values='z', aggfunc='count', fill_value=0)
+for c in ['tumour','normal_clean']:
+    if c not in counts.columns:
+        counts[c] = 0
+eligible = counts[(counts['tumour'] >= 2) & (counts['normal_clean'] >= 2)]
+print(x['region'].value_counts())
+print(f'[INFO] Patients with >=2 label-1 tumour and >=2 clean label-2 normal tiles: {len(eligible)}/{len(counts)}')
+assert len(eligible) > 0, 'No patients eligible for tumour-versus-normal validation; check broad PET embeddings and axis order.'
+PY
+
+# Export fold-specific B3/B1/B2 attention and perturbation representations.
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B1=configs/cv/b1_fold_{fold}.yaml::results/cv/fold_{fold}/B1/student_pet_only.pt' \
+  --model 'B2=configs/cv/b2_fold_{fold}.yaml::results/cv/fold_{fold}/B2/student_pet_only.pt' \
+  --model 'B3=configs/cv/b3_fold_{fold}.yaml::results/cv/fold_{fold}/B3/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments_label1_label2.csv \
+  --pet_json_folder "$BROAD_PET_JSON_DIR" \
+  --fractions 0.05,0.10,0.20,0.30 --random_repeats 100 \
+  --input_scope all --candidate_scope all --device cpu --seed 0 \
+  --out_dir results/hotspot_validation/representations_label1_label2
+
+# Evaluate retrieval faithfulness, localisation and independent H&E concordance.
+# Run only after data/hotspot_validation/hne_validation_phenotypes.csv exists and
+# contains independent numerical phenotype variables not used in B2/B3 training.
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B1,B2,B3 \
+  --representations_dir results/hotspot_validation/representations_label1_label2 \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 --reference_method B3 --min_region_tiles 2 \
+  --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/hotspot_validation/evaluation_label1_label2
+
+================================================================================
+SECTION 6. EFFECTIVE QUALITATIVE PET HOTSPOT VISUALISATIONS WITH LABEL BOUNDARIES
+================================================================================
+
+# The new visualisation displays original PET alongside contours from the single
+# segmentation file:
+#   red contour  = lesion/tumour label 1
+#   cyan contour = normal oesophagus label 2
+#   yellow numbered markers = top held-out PET attention tiles
+# It accepts PET and segmentation files stored in different source directories
+# through the source manifest and translates Windows D:\ paths in WSL.
+
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "results/visualisations/B3_multilabel_label1_label2/fold_${FOLD}"
+  python scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+    --attention_csv "results/hotspot_validation/representations_label1_label2/B3/fold_${FOLD}/tile_attention_test.csv" \
+    --source_pet_manifest_csv "$SOURCE_MANIFEST" \
+    --windows_drive_map "$DRIVE_MAP" \
+    --lesion_label 1 --normal_label 2 \
+    --volume_axis_order xyz --top_k 10 --only_evaluable_regions \
+    --out_dir "results/visualisations/B3_multilabel_label1_label2/fold_${FOLD}"
+done
+
+# These figures are illustrative. The quantitative evidence remains:
+#   results/hotspot_validation/evaluation_label1_label2/localisation/*.csv
+#   results/hotspot_validation/evaluation_label1_label2/faithfulness/*.csv
+#   results/hotspot_validation/evaluation_label1_label2/hne_concordance/*.csv
+
+================================================================================
+SECTION 7. USE ORIGINAL PET PATHS FOR B4a PREPROCESSING
+================================================================================
+
+# The generated B4 manifest already points to the original PET files in their
+# source directory after WSL path resolution. No copying of PET images is needed.
+# For B4 localisation validation, use PET coordinates covering both label 1 and
+# label 2 regions.
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest data/b4/pet_volume_manifest_label1_label2.csv \
+  --tile_coords_csv data/hotspot_validation/module1_tiles_oesophagus_all.csv \
+  --out_dir data/b4/pet_conch_rgb_label1_label2 \
+  --out_manifest_csv data/b4/pet_conch_rgb_manifest_label1_label2.csv \
+  --patch_size_voxels 33 --image_size 224 \
+  --suv_clip_min 0.0 --suv_clip_max 15.0 \
+  --volume_axis_order xyz
+
+# Continue B4a/B4b training only after the pre-B4 PET-adapted baseline comparison
+# and B3 label-1/label-2 hotspot validation outputs have been archived.
+
+================================================================================
+SECTION 8. ARCHIVE THE MULTI-LABEL INPUT DERIVATION AND OUTPUTS
+================================================================================
+
+mkdir -p run_archive/multilabel_label1_lesion_label2_normal
+cp "$SOURCE_MANIFEST" run_archive/multilabel_label1_lesion_label2_normal/
+cp -r data/source_manifests/audit run_archive/multilabel_label1_lesion_label2_normal/ 2>/dev/null || true
+cp -r data/derived_masks/label1_lesion_label2_normal/multilabel_mask_preparation_* run_archive/multilabel_label1_lesion_label2_normal/ 2>/dev/null || true
+cp data/baselines/pet_manifest_cv5_94_lesion_label1.csv run_archive/multilabel_label1_lesion_label2_normal/
+cp data/hotspot_validation/mask_manifest_label1_label2.csv run_archive/multilabel_label1_lesion_label2_normal/
+cp data/b4/pet_volume_manifest_label1_label2.csv run_archive/multilabel_label1_lesion_label2_normal/
+cp -r results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4_LABEL1_LESION run_archive/multilabel_label1_lesion_label2_normal/ 2>/dev/null || true
+cp -r results/hotspot_validation/evaluation_label1_label2 run_archive/multilabel_label1_lesion_label2_normal/ 2>/dev/null || true
+
+tar -czf multilabel_label1_lesion_label2_normal_outputs_metadata.tar.gz run_archive/multilabel_label1_lesion_label2_normal
+sha256sum multilabel_label1_lesion_label2_normal_outputs_metadata.tar.gz
+
+================================================================================
+END OF MULTI-LABEL INPUT ADDENDUM
+================================================================================

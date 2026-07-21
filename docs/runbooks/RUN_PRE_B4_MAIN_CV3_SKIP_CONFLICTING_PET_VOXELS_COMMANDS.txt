@@ -1,0 +1,194 @@
+================================================================================
+PATCH V0.5.9: SKIP INCOMPATIBLE LESION/NORMAL PET OVERLAP COORDINATES
+THREE-FOLD PRE-B4 EXPERIMENT USING EXISTING GROUPED Clinical_Stage
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHY THIS PATCH IS NEEDED
+------------------------
+The PET lesion-source JSON and PET_normal JSON contain some identical tile
+coordinates with different embedding values. These are not safe to combine into
+one broad-ROI validation input because it would require arbitrarily choosing
+which embedding represents the same coordinate.
+
+The patch introduces:
+
+  --overlap-conflict-policy error|skip
+      Default remains "error".
+      Set to "skip" to remove incompatible same-coordinate tiles from the
+      broad-ROI hotspot-validation input only.
+
+  --overlap-conflict-tolerance <float>
+      Default: 1e-4. Identical overlaps within tolerance are retained once.
+
+When --overlap-conflict-policy skip is used, the script:
+  - removes conflicting overlapping coordinates entirely from PET_oesophagus_all;
+  - records every removed coordinate in pet_embedding_merge_conflicts.csv;
+  - records per-patient removed-coordinate counts and fractions in
+    pet_broad_roi_merge_summary.csv;
+  - writes pet_embedding_merge_conflict_handling_summary.json;
+  - confirms that tumour-only and normal-only candidate tiles remain;
+  - performs the tumour/normal ROI eligibility preflight BEFORE CV training.
+
+IMPORTANT:
+  These exclusions affect only broad-ROI hotspot validation and visualisation.
+  They do not change the lesion-scope PET embeddings used for B1/B2/B3 primary
+  retrieval training or the label-1 PET external baselines.
+
+================================================================================
+1. INSTALL THE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_main_skip_conflicting_voxels_patch_v059.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py
+
+python scripts/run_pre_b4_main.py --help | grep -E 'overlap-conflict-policy|overlap-conflict-tolerance|n-splits'
+
+================================================================================
+2. RESTART THE THREE-FOLD SMOKE RUN WITH CONFLICTING COORDINATES SKIPPED
+================================================================================
+
+# Clinical_Stage already contains grouped categories I/II, III and IV.
+# Do not add a second stage-grouping variable.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy skip \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+3. REVIEW THE SKIPPED-COORDINATE LOG BEFORE FINAL TRAINING
+================================================================================
+
+cat data/pre_b4_common_cohort_cv3_seed0/pet_embedding_merge_conflict_handling_summary.json
+
+echo ""
+echo "Per-coordinate skipped conflict log:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/pet_embedding_merge_conflicts.csv \
+  | less -S
+
+echo ""
+echo "Per-patient broad-ROI merge summary:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/pet_broad_roi_merge_summary.csv \
+  | less -S
+
+echo ""
+echo "Tumour/normal ROI tile eligibility after skipping overlaps:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/hotspot_localisation_region_eligibility.csv \
+  | less -S
+
+# The smoke workflow now runs broad-ROI eligibility preflight before generating
+# folds/training. If the script continues to fold-1 training, all retained
+# patients had adequate tumour and clean-normal candidate tiles after skips.
+
+================================================================================
+4. RUN THE COMPLETE CV3 PRE-B4 EXPERIMENT
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy skip \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+5. OUTPUTS SPECIFIC TO CONFLICT HANDLING
+================================================================================
+
+The patched run creates:
+
+  data/pre_b4_common_cohort_cv3_seed0/
+    pet_embedding_merge_conflicts.csv
+        One row per removed incompatible coordinate, including patient ID,
+        coordinates, embedding difference, source JSON paths and exclusion action.
+
+    pet_broad_roi_merge_summary.csv
+        One row per patient showing original tile counts, retained tile counts,
+        number and fraction of conflicting overlapping coordinates skipped.
+
+    pet_embedding_merge_conflict_handling_summary.json
+        Overall exclusion count, affected-patient count, conflict policy,
+        tolerance and interpretation note.
+
+    hotspot_localisation_region_eligibility.csv
+        ROI tile eligibility after conflicting coordinates have been removed.
+
+================================================================================
+6. REPORTING REQUIREMENT
+================================================================================
+
+Report this step explicitly in the validation Methods:
+
+"Where an identical PET tile coordinate was present in both lesion-derived and
+normal-oesophagus-derived embedding exports but produced non-equivalent
+embedding vectors, that coordinate was excluded from the broad-region hotspot
+validation set rather than assigning an arbitrary representation. The number of
+excluded coordinates and affected patients was recorded. This exclusion was
+restricted to the hotspot-localisation validation input and did not alter the
+lesion-scope retrieval training or PET-adapted lesion baseline analyses."
+
+Do not present the skipped tiles as missing-at-random; report their extent and
+consider their potential impact on hotspot-validation generalisability.
+
+================================================================================
+END
+================================================================================

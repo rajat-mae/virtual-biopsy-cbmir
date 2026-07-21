@@ -1,0 +1,86 @@
+# B3iTS-HVox-DINO 3D visualisation v2.1.1
+
+The earlier DINO visualisation was different because DINO is not a native 3D CNN.
+It uses 2.5D PET slice bags and produces patch tokens on selected z-slices.
+Therefore, the first visualiser showed 2D slice panels.
+
+This patch maps those DINO patch-token assignments back to approximate native
+PET crop coordinates and saves 3D figures consistent with previous HVox plots:
+
+```text
+left:  original PET tumour crop in 3D
+right: B3iTS-HVox-DINO painted token prototypes in 3D
+```
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_hvox_dino_3d_visualisation_v211.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/visualisation/plot_b3its_hvox_dinov2_3d_hotspots_with_pet.py
+```
+
+## Run for all folds
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/${STUDY_TAG}/visualisations/B3iTS_HVox_DINO_3D_hotspots"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_hvox_dinov2_3d_hotspots_with_pet.py \
+    --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+    --volume-manifest-csv "$VOL_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2/fold_${FOLD}/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out-dir "$VIS_OUT/fold_${FOLD}" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --max-patients 30 \
+    --max-pet-voxels 8000 \
+    --max-token-boxes 1500 \
+    --confidence-threshold 0.00 \
+    --pet-sampling-mode top_pet \
+    --device cpu \
+    --save-npz
+done
+```
+
+## Run one patient
+
+```bash
+python scripts/visualisation/plot_b3its_hvox_dinov2_3d_hotspots_with_pet.py \
+  --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2/fold_1/checkpoints/best_student_model.pt" \
+  --fold 1 \
+  --split test \
+  --patient-ids SOG201 \
+  --out-dir "$VIS_OUT/fold_1_debug" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --max-pet-voxels 8000 \
+  --max-token-boxes 1500 \
+  --device cpu \
+  --save-npz
+```
+
+## Notes
+
+This 3D plot is still approximate because DINO tokens are slice-patch tokens, not
+dense 3D voxels. The script converts each DINO token into a 3D box using:
+- x/y patch extent from the DINO patch grid
+- z slab from the selected DINO slice centres
+
+So it is visually comparable to the old 3D HVox plots, but the biological
+interpretation should say "token-level 3D mapped hotspots", not "true voxel-level
+3D CNN hotspot map".

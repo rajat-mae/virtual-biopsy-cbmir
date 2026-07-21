@@ -1,0 +1,144 @@
+================================================================================
+STANDALONE TREATMENT-BENEFIT RESULT EXPORTER
+================================================================================
+
+This adds one script:
+
+  scripts/analysis/export_treatment_benefit_results.py
+
+It saves all treatment-benefit evidence in one folder:
+
+  results/<STUDY_TAG>/visualisations/treatment_benefit_results/
+
+The script creates:
+  1. Treatment_Group retrieval summary.
+  2. Survival retrieval summary.
+  3. Neighbour-derived benefit score for held-out test patients.
+  4. High-vs-low benefit-score enrichment tables.
+  5. Treatment-specific benefit enrichment tables.
+  6. KM curves if duration/event columns are provided.
+  7. Cox treatment-interaction summaries if duration/event columns are provided.
+  8. Deletion/faithfulness table copies and plots if present.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+mkdir -p scripts/analysis
+cp /mnt/data/export_treatment_benefit_results_v120.py \
+   scripts/analysis/export_treatment_benefit_results.py
+
+python -m py_compile scripts/analysis/export_treatment_benefit_results.py
+
+================================================================================
+2. RUN WITHOUT SURVIVAL TIME/EVENT COLUMNS
+================================================================================
+
+This uses Survival category to define favourable outcome.
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+python scripts/analysis/export_treatment_benefit_results.py \
+  --study-tag "$STUDY_TAG" \
+  --treatment-col Treatment_Group \
+  --survival-col Survival \
+  --favourable-positive-values "Alive with NSR,Alive with disease" \
+  --primary-k 5 \
+  --reference-method B3_hotspot \
+  --methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global,PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP
+
+================================================================================
+3. RUN WITH SURVIVAL TIME/EVENT COLUMNS
+================================================================================
+
+Replace OS_MONTHS and OS_EVENT with your actual columns.
+
+python scripts/analysis/export_treatment_benefit_results.py \
+  --study-tag "$STUDY_TAG" \
+  --treatment-col Treatment_Group \
+  --survival-col Survival \
+  --time-col OS_MONTHS \
+  --event-col OS_EVENT \
+  --favourable-positive-values "Alive with NSR,Alive with disease" \
+  --primary-k 5 \
+  --reference-method B3_hotspot \
+  --covariates Clinical_Stage,Sex \
+  --methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global,PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP
+
+================================================================================
+4. OUTPUTS
+================================================================================
+
+results/$STUDY_TAG/visualisations/treatment_benefit_results/
+
+  tables/
+    retrieval_treatment_survival_summary.csv
+    neighbour_treatment_benefit_scores.csv
+    benefit_stratum_enrichment_per_fold.csv
+    benefit_stratum_enrichment_summary.csv
+    benefit_stratum_by_treatment_group.csv
+    cox_treatment_interaction_summary.csv
+    deletion_faithfulness_file_audit.csv
+
+  figures/
+    retrieval_Treatment_Group_mAP_k5.png/.pdf
+    retrieval_Survival_mAP_k5.png/.pdf
+    benefit_score_favourable_outcome_enrichment.png/.pdf
+    benefit_by_treatment_B3_hotspot.png/.pdf
+    km_overall_B3_hotspot.png/.pdf                    # if time/event provided
+    km_B3_hotspot_<treatment>.png/.pdf                # if time/event provided
+    cox_interaction_forest_B3_hotspot.png/.pdf         # if Cox fits
+    deletion_faithfulness_*.png/.pdf                  # if deletion table exists
+
+  audits/
+    input_paths.json
+    favourable_outcome_definition.json
+
+  copied_inputs/
+    per_fold_metrics_long.csv
+    per_query_retrieval_long.csv
+    clinical_labels_common.csv
+
+  treatment_benefit_results_manifest.json
+  table_manifest.csv
+  figure_manifest.csv
+
+================================================================================
+5. VERIFY
+================================================================================
+
+export OUT="results/$STUDY_TAG/visualisations/treatment_benefit_results"
+
+python - <<'PY'
+from pathlib import Path
+import os, json
+import pandas as pd
+
+out = Path(os.environ["OUT"])
+print(json.dumps(json.loads((out / "treatment_benefit_results_manifest.json").read_text()), indent=2))
+
+print("\nTables:")
+for p in sorted((out / "tables").glob("*.csv")):
+    print(" ", p.name, len(pd.read_csv(p)))
+
+print("\nFigures:")
+for p in sorted((out / "figures").glob("*.png")):
+    print(" ", p.name)
+
+scores = pd.read_csv(out / "tables" / "neighbour_treatment_benefit_scores.csv")
+print("\nBenefit-score preview:")
+print(scores.head(20).to_string(index=False))
+
+summary = pd.read_csv(out / "tables" / "benefit_stratum_enrichment_summary.csv")
+print("\nBenefit enrichment summary:")
+print(summary.to_string(index=False))
+
+print("\n[OK] Treatment-benefit result package saved.")
+PY
+
+================================================================================
+END
+================================================================================

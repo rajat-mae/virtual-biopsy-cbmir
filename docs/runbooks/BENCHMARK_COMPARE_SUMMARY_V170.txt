@@ -1,0 +1,70 @@
+# Benchmark comparison and summary-table visualisation
+
+## 1. Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_benchmark_compare_summary_v170.zip \
+  -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/benchmark/run_b3its_hvox_benchmark_all_methods.sh
+python -m py_compile scripts/visualisation/summarise_retrieval_benchmark_tables.py
+```
+
+## 2. Run benchmark: internal + ablation + external methods
+
+```bash
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+export OUT_DIR="results/${STUDY_TAG}/benchmark_b3its_hvox_all"
+
+bash scripts/benchmark/run_b3its_hvox_benchmark_all_methods.sh
+```
+
+The script automatically includes only methods whose embedding files exist.
+
+## 3. Create summary tables and table figures
+
+```bash
+python scripts/visualisation/summarise_retrieval_benchmark_tables.py \
+  --benchmark-dir "results/$STUDY_TAG/benchmark_b3its_hvox_all" \
+  --out-dir "results/$STUDY_TAG/visualisations/benchmark_b3its_hvox_summary_tables" \
+  --primary-metric "mAP@k" \
+  --primary-k 5 \
+  --labels Clinical_Stage,Survival,Treatment_Group
+```
+
+## 4. Main outputs
+
+```text
+results/$STUDY_TAG/visualisations/benchmark_b3its_hvox_summary_tables/
+  all_metrics_long.csv
+  best_internal_external_by_label_metric.csv
+  publication_summary_primary_metric.csv
+  publication_summary_primary_metric.png
+  publication_summary_primary_metric.pdf
+  benchmark_summary_tables.xlsx
+  wide_tables/
+  table_figures/
+```
+
+Use `publication_summary_primary_metric.png` directly in slides or as a quick summary figure.
+
+## 5. What to check
+
+The comparison should include, when available:
+
+```text
+B3iTS_HVox_hotspot          new OT pseudo-voxel method
+B3iTS_HVox_global           global ablation
+B3iTS_HNElabel_hotspot      H&E-label distribution version
+B3iTS_hotspot               teacher-student version
+B3i_hotspot_ARI             implicit ARI-selected version
+B3_hotspot/B2_hotspot/B1... internal baselines
+PET_Original_FirstOrder_Shape
+MahbodStyle_ResNet50_PET_MIP
+MahbodStyle_DenseNet121_PET_MIP
+```

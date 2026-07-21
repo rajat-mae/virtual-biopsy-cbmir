@@ -1,0 +1,182 @@
+# -----------------------------------------------------------------------------
+# Virtual Biopsy CBMIR: privacy-first Git exclusions
+# -----------------------------------------------------------------------------
+
+# Private clinical, imaging, pathology and derived-data trees
+/data/**
+/results/**
+/outputs/**
+/artifacts/**
+/run_archive/**
+/checkpoints/**
+/predictions/**
+
+# Permit optional directory placeholders or a non-sensitive data notice
+!/data/.gitkeep
+!/data/README.md
+!/results/.gitkeep
+
+# Locally cloned or downloaded third-party repositories and model assets
+/external/**
+/models/**
+/weights/**
+/pretrained/**
+
+# Medical images, masks and whole-slide images anywhere outside ignored trees
+*.dcm
+*.dicom
+*.ima
+*.nii
+*.nii.gz
+*.mha
+*.mhd
+*.nrrd
+*.nhdr
+*.hdr
+*.img
+*.mgz
+*.mgh
+*.svs
+*.ndpi
+*.mrxs
+*.scn
+*.vms
+*.vmu
+*.bif
+*.qptiff
+*.ome.tif
+*.ome.tiff
+
+# Derived numerical arrays, embeddings, indices and model checkpoints
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.hdf
+*.pkl
+*.pickle
+*.joblib
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.faiss
+*.index
+
+# Common patient/clinical exports outside data/ (defence in depth)
+*clinical*.csv
+*patient*.csv
+*patients*.csv
+*subject*.csv
+*cohort*.csv
+*manifest*.csv
+*phenotype*.csv
+*survival*.csv
+*dosimetry*.csv
+*dicom*.csv
+*metadata*.csv
+
+# Keep intentionally public templates and examples
+!examples/**/*.csv
+!examples/**/*.tsv
+!examples/**/*.json
+!examples/**/*.yaml
+!examples/**/*.yml
+!*template.csv
+!*template.tsv
+!*template.json
+
+# Generated figures and reports in common output locations
+/figures/**
+/visualisations/**
+/visualizations/**
+/reports/generated/**
+
+# Experiment trackers and logs
+wandb/
+mlruns/
+lightning_logs/
+tensorboard/
+runs/
+logs/
+*.log
+*.out
+*.err
+
+# Coverage, test and build products
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+build/
+dist/
+*.egg-info/
+
+# Python bytecode and environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+.conda/
+.python-version
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local secrets and environment configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+secrets*.yaml
+secrets*.yml
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary, cache and editor files
+.cache/
+.tmp/
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Archives frequently used to transfer private datasets or results
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+
+# Local path-mapping and shell history files
+.path_map*
+*.local.yaml
+*.local.yml
+.bash_history
+.zsh_history
+
+# Local experiment archives
+run_archive/

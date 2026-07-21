@@ -1,0 +1,203 @@
+================================================================================
+PATCH v0.9.5: ATTENTION FAITHFULNESS THROUGH TILE DELETION
+================================================================================
+
+This patch adds the missing validation experiment:
+
+  Attention Faithfulness Through Tile Deletion
+
+It is now included in the fair Pre-B4 pipeline and can also be run standalone.
+
+The experiment tests whether high-attention PET tiles are functionally important
+by deleting:
+  1. top-attention tiles,
+  2. random tiles,
+  3. low-attention tiles,
+
+and measuring:
+  - drop in predicted phenotype confidence;
+  - disruption of z_hot embedding;
+  - reduction in retrieval stability@k.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_attention_faithfulness_tile_deletion_patch_v095.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_fair_pre_b4.py \
+  scripts/validation/run_attention_tile_deletion_cv.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+python -m py_compile \
+  scripts/run_fair_pre_b4.py \
+  scripts/validation/run_attention_tile_deletion_cv.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+================================================================================
+2. RUN FULL PIPELINE WITH ATTENTION FAITHFULNESS ENABLED
+================================================================================
+
+Attention deletion runs by default. Do not add --skip-attention-faithfulness.
+
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_treatment_cv5_seed2 \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 2 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --treatment-col Treatment_Group \
+  --treatment-variable-prefix Treatment_Group \
+  --add-treatment-to-benchmark \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --attention-deletion-fractions 0.05,0.10,0.20,0.30 \
+  --attention-deletion-random-repeats 25 \
+  --attention-deletion-ks 5,10 \
+  --visualise-methods B1,B2,B3 \
+  --reset \
+  --confirm-reset DELETE_FAIR_PRE_B4_RESULTS
+
+================================================================================
+3. RESUME FROM TRAINED MODELS AND RUN ATTENTION DELETION
+================================================================================
+
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_treatment_cv5_seed2 \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 2 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --treatment-col Treatment_Group \
+  --treatment-variable-prefix Treatment_Group \
+  --add-treatment-to-benchmark \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --attention-deletion-fractions 0.05,0.10,0.20,0.30 \
+  --attention-deletion-random-repeats 25 \
+  --attention-deletion-ks 5,10 \
+  --visualise-methods B1,B2,B3 \
+  --skip-training
+
+================================================================================
+4. RUN ATTENTION DELETION STANDALONE
+================================================================================
+
+export STUDY_TAG=pre_b4_fair_treatment_cv5_seed2
+
+python scripts/validation/run_attention_tile_deletion_cv.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "data/fair_pre_b4/$STUDY_TAG/clinical_labels_common.csv" \
+  --cv-manifest-csv "data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv" \
+  --module1-csv "data/fair_pre_b4/$STUDY_TAG/module1_tiles_common.csv" \
+  --pet-json-folder "data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET" \
+  --config-root "configs/$STUDY_TAG/cv" \
+  --results-root "results/$STUDY_TAG" \
+  --out-dir "results/$STUDY_TAG/attention_faithfulness_tile_deletion" \
+  --methods B1,B2,B3 \
+  --folds 1,2,3,4,5 \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --deletion-strategies top_attention,random,low_attention \
+  --random-repeats 25 \
+  --ks 5,10 \
+  --device cpu \
+  --seed 2 \
+  --n-boot 1000
+
+================================================================================
+5. EXPECTED OUTPUTS
+================================================================================
+
+results/<study_tag>/attention_faithfulness_tile_deletion/
+  attention_tile_deletion_long.csv
+  attention_tile_deletion_summary.csv
+  attention_tile_deletion_top_vs_random_effects.csv
+  attention_tile_deletion_audit.csv
+  attention_tile_deletion_protocol.json
+
+================================================================================
+6. QUICK CHECK
+================================================================================
+
+export STUDY_TAG=pre_b4_fair_treatment_cv5_seed2
+export OUT="results/$STUDY_TAG/attention_faithfulness_tile_deletion"
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+out = Path(os.environ["OUT"])
+long = pd.read_csv(out / "attention_tile_deletion_long.csv")
+summary = pd.read_csv(out / "attention_tile_deletion_summary.csv")
+effects = pd.read_csv(out / "attention_tile_deletion_top_vs_random_effects.csv")
+
+print("\nRows by strategy:")
+print(long["deletion_strategy"].value_counts().to_string())
+
+print("\nSummary head:")
+print(summary.head(20).to_string(index=False))
+
+print("\nTop-vs-random effects:")
+print(effects.to_string(index=False))
+
+assert not long.empty
+assert {"top_attention", "random"}.issubset(set(long["deletion_strategy"]))
+print("\n[OK] Attention faithfulness through tile deletion is present and produced outputs.")
+PY
+
+================================================================================
+END
+================================================================================

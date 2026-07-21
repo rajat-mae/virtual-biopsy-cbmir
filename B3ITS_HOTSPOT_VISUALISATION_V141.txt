@@ -1,0 +1,49 @@
+# B3iTS hotspot visualisation
+
+Install:
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+mkdir -p scripts/visualisation
+cp /mnt/data/plot_b3its_painted_hotspots_with_pet.py scripts/visualisation/
+python -m py_compile scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py
+
+Run all held-out test patients:
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export VOL_MANIFEST="data/$STUDY_TAG/b3i/b3i_volume_manifest.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export VIS_OUT="results/$STUDY_TAG/visualisations/B3iTS_painted_hotspots_vs_pet"
+mkdir -p "$VIS_OUT"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py \
+    --volume_manifest_csv "$VOL_MANIFEST" \
+    --cv_manifest_csv "$CV_MANIFEST" \
+    --checkpoint_pt "results/$STUDY_TAG/internal_cv_b3i_ts/fold_$FOLD/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out_dir "$VIS_OUT/fold_$FOLD" \
+    --tumour_label 1 \
+    --mask_axis_order zyx \
+    --max_voxels 20000 \
+    --sampling_mode top_pet \
+    --save_npz
+done
+
+Run one patient:
+
+python scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py \
+  --volume_manifest_csv "$VOL_MANIFEST" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --checkpoint_pt "results/$STUDY_TAG/internal_cv_b3i_ts/fold_1/checkpoints/best_student_model.pt" \
+  --fold 1 \
+  --patient_ids SOG030 \
+  --out_dir "$VIS_OUT/SOG030_debug" \
+  --tumour_label 1 \
+  --mask_axis_order zyx \
+  --max_voxels 20000 \
+  --sampling_mode top_pet \
+  --save_npz
+
+Outputs include PNG, PDF, voxel summary CSV, audit CSV, and optional NPZ arrays.

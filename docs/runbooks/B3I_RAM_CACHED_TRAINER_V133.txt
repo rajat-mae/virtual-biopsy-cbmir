@@ -1,0 +1,39 @@
+# B3i v1.3.3: one-time RAM cache trainer
+
+The new trainer loads each PET/SEG NIfTI once per fold, crops, normalises and resizes it, then keeps the tensors in RAM for all epochs and all prototype-count candidates.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3i_ram_cached_trainer_v133.zip   -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_implicit_cached.py
+python -m py_compile scripts/implicit_b3/run_b3i_pipeline_cached.py
+```
+
+## Smoke test
+
+```bash
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+python scripts/implicit_b3/run_b3i_pipeline_cached.py   --study-tag "$STUDY_TAG"   --source-manifest-csv "$SOURCE_MANIFEST"   --cv-manifest-csv "$CV_MANIFEST"   --hne-dir "$HNE_DIR"   --tumour-label 1   --mask-axis-order zyx   --folds 1   --prototype-counts 2   --epochs 3   --fixed-shape 32,32,32   --batch-size 4   --base-channels 8   --device cuda   --windows-drive-map D=/mnt/d
+```
+
+## Practical run
+
+```bash
+python scripts/implicit_b3/run_b3i_pipeline_cached.py   --study-tag "$STUDY_TAG"   --source-manifest-csv "$SOURCE_MANIFEST"   --cv-manifest-csv "$CV_MANIFEST"   --hne-dir "$HNE_DIR"   --tumour-label 1   --mask-axis-order zyx   --folds 1,2,3,4,5   --prototype-counts 2,3,4   --epochs 25   --fixed-shape 48,48,48   --batch-size 4   --base-channels 8   --device cuda   --windows-drive-map D=/mnt/d
+```
+
+## Check cache audit
+
+```bash
+cat results/$STUDY_TAG/internal_cv_b3i_cached/fold_1/data_audit_cached.csv
+head results/$STUDY_TAG/internal_cv_b3i_cached/fold_1/ram_cache_audit.csv
+```

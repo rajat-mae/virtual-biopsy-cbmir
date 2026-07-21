@@ -1,0 +1,155 @@
+================================================================================
+PATCH v0.9.7: SAVE PER-FOLD TEST RETRIEVAL TABLES
+================================================================================
+
+This patch adds explicit fold-wise held-out test tables comparing:
+
+Internal:
+  B1_hotspot
+  B1_global
+  B2_hotspot
+  B2_global
+  B3_hotspot
+  B3_global
+
+External:
+  PET_Original_FirstOrder_Shape
+  MahbodStyle_ResNet50_PET_MIP
+  MahbodStyle_DenseNet121_PET_MIP
+
+Labels:
+  Clinical_Stage
+  Survival
+  Treatment_Group
+
+The tables are computed for each held-out test fold and saved separately.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_export_per_fold_retrieval_tables_patch_v097.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/benchmark_export_fold_label_tables.py
+
+python -m py_compile scripts/benchmark_export_fold_label_tables.py
+
+================================================================================
+2. RUN AFTER TRAINING/BENCHMARKING
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+python scripts/benchmark_export_fold_label_tables.py \
+  --study-tag "$STUDY_TAG" \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --internal-methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --folds 1,2,3,4,5 \
+  --ks 1,3,5,7,10 \
+  --reference-method B3_hotspot \
+  --presentation-k 5
+
+================================================================================
+3. EXPECTED OUTPUTS
+================================================================================
+
+results/$STUDY_TAG/benchmark/fold_test_label_tables/
+  per_fold_metrics_long.csv
+  per_query_retrieval_long.csv
+  method_loading_audit.csv
+  summary_mean_by_method_label_k.csv
+  summary_mean_by_method_label_k_percent_1dp.csv
+  k5_comparison_all_labels_percent_1dp.csv
+  fold_table_export_verification.json
+
+  Clinical_Stage/
+    fold_1_test_retrieval_comparison.csv
+    fold_1_test_retrieval_comparison_percent_1dp.csv
+    fold_2_test_retrieval_comparison.csv
+    fold_2_test_retrieval_comparison_percent_1dp.csv
+    ...
+    all_folds_mean_summary.csv
+    all_folds_mean_summary_percent_1dp.csv
+    delta_vs_B3_hotspot.csv
+
+  Survival/
+    fold_1_test_retrieval_comparison.csv
+    ...
+    all_folds_mean_summary.csv
+    all_folds_mean_summary_percent_1dp.csv
+    delta_vs_B3_hotspot.csv
+
+  Treatment_Group/
+    fold_1_test_retrieval_comparison.csv
+    ...
+    all_folds_mean_summary.csv
+    all_folds_mean_summary_percent_1dp.csv
+    delta_vs_B3_hotspot.csv
+
+================================================================================
+4. VERIFY TABLES WERE SAVED
+================================================================================
+
+export OUT="results/$STUDY_TAG/benchmark/fold_test_label_tables"
+
+python - <<'PY'
+from pathlib import Path
+import json
+import os
+import pandas as pd
+
+out = Path(os.environ["OUT"])
+v = json.loads((out / "fold_table_export_verification.json").read_text())
+print(json.dumps(v, indent=2))
+
+assert v["status"] == "ok"
+for label in ["Clinical_Stage", "Survival", "Treatment_Group"]:
+    info = v["label_files"][label]
+    assert info["exists"], label
+    assert info["n_fold_raw_tables"] >= 5, label
+    assert info["n_fold_percent_tables"] >= 5, label
+    assert info["summary_exists"], label
+    assert info["summary_percent_exists"], label
+
+print("\nK=5 all-label comparison:")
+print(pd.read_csv(out / "k5_comparison_all_labels_percent_1dp.csv").head(40).to_string(index=False))
+
+print("\n[OK] Per-fold test retrieval comparison tables were saved.")
+PY
+
+================================================================================
+5. OPTIONAL: EXPLICIT METHOD PATHS
+================================================================================
+
+Use this if your external files are stored elsewhere:
+
+python scripts/benchmark_export_fold_label_tables.py \
+  --labels_csv data/fair_pre_b4/$STUDY_TAG/clinical_labels_common.csv \
+  --cv_manifest_csv data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv \
+  --out_dir results/$STUDY_TAG/benchmark/fold_test_label_tables \
+  --method "B3_hotspot=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B3_hotspot.npz" \
+  --method "B3_global=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B3_global.npz" \
+  --method "B2_hotspot=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B2_hotspot.npz" \
+  --method "B2_global=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B2_global.npz" \
+  --method "B1_hotspot=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B1_hotspot.npz" \
+  --method "B1_global=results/$STUDY_TAG/internal_cv/fold_{fold}/embeddings/B1_global.npz" \
+  --method "PET_Original_FirstOrder_Shape=results/$STUDY_TAG/external_baselines/PET_Original_FirstOrder_Shape.npz" \
+  --method "MahbodStyle_ResNet50_PET_MIP=results/$STUDY_TAG/external_baselines/MahbodStyle_ResNet50_PET_MIP.npz" \
+  --method "MahbodStyle_DenseNet121_PET_MIP=results/$STUDY_TAG/external_baselines/MahbodStyle_DenseNet121_PET_MIP.npz" \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --folds 1,2,3,4,5 \
+  --ks 1,3,5,7,10 \
+  --reference-method B3_hotspot \
+  --presentation-k 5
+
+================================================================================
+END
+================================================================================

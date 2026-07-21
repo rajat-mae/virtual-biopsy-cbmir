@@ -1,0 +1,151 @@
+================================================================================
+PATCH v1.0.1: AUTO-AXIS VOXEL HOTSPOT PLOTTER
+================================================================================
+
+This patch fixes the remaining "grey panels only" problem.
+
+WHY THE v1.0.0 PLOTTER STILL FAILED
+-----------------------------------
+The pasted working code assumes the volume is indexed as (Z,Y,X). In the current
+repo, some generated PET NIfTI arrays are effectively indexed as (X,Y,Z), while
+saved hotspot CSV coordinates are still (z,y,x). When the plotter uses the wrong
+mapping, it paints into the wrong location and then removes the paint when it
+restricts to the lesion mask.
+
+THIS PATCH
+----------
+For every patient, the plotter tests both mappings:
+
+  zyx: array index = (z,y,x)
+  xyz: array index = (x,y,z)
+
+It chooses the mapping with the largest overlap between saved top-k tile blocks
+and the PET lesion mask. The selected mapping is saved in the audit.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_autoaxis_voxel_hotspot_plotter_v101.zip"
+
+cp scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+   scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py.before_v101 || true
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RERUN PLOTTER WITH AUTO AXIS
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_autoaxis"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --lesion_filter_mode any \
+  --min_frac 0.10 \
+  --volume_axis_order auto \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+3. DEBUG SOG030 ONLY
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_debug" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --lesion_filter_mode any \
+  --min_frac 0.10 \
+  --volume_axis_order auto \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+4. IF STILL EMPTY, FORCE DIAGNOSTIC PAINTING OUTSIDE MASK
+================================================================================
+
+Use this only to prove that saved coordinates exist but do not overlap the
+thresholded PET lesion mask. It will colour the saved tile blocks even if they
+fall outside the mask.
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_forcepaint_debug" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --volume_axis_order auto \
+  --paint_outside_mask_when_no_overlap \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+5. VERIFY
+================================================================================
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+coord = pd.read_csv(out / "legacy_native_hotspot_coordinate_overlap_audit.csv")
+comp = pd.read_csv(out / "legacy_native_hotspot_phenotype_composition.csv")
+
+print("\nFigure audit:")
+print(fig[["patient_id", "status", "selected_axis_order", "axis_overlap_scores_json", "n_topk_label_rows", "n_painted_voxels_total_across_methods"]].head(20).to_string(index=False))
+
+print("\nPainted coordinate rows:")
+print(coord[["patient_id", "method", "hotspot_rank", "z", "y", "x", "selected_axis_order", "tile_mask_overlap_voxels", "painted_voxels", "painted_any"]].head(40).to_string(index=False))
+
+print("\nPhenotype composition:")
+print(comp.head(20).to_string(index=False))
+
+assert (fig["status"] == "plotted").any()
+
+if not (fig["n_painted_voxels_total_across_methods"] > 0).any():
+    raise SystemExit("[FAIL] No painted voxels. Check coordinate audit; saved hotspot coordinates may not overlap lesion mask.")
+
+print("\n[OK] Auto-axis plotter painted saved hotspot labels.")
+PY
+
+================================================================================
+END
+================================================================================

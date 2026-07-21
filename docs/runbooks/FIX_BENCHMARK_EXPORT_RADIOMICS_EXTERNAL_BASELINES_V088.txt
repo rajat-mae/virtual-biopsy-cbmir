@@ -1,0 +1,240 @@
+================================================================================
+FIX FAILED BENCHMARK: MISSING EXTERNAL/RADIOMICS NPZ
+Also compare B1/B2/B3 internal ablations with radiomics and other external methods
+================================================================================
+
+WHY IT FAILED
+-------------
+The training did not fail. The failure happened at the benchmark stage:
+
+  FileNotFoundError:
+  Missing embedding file for method 'PET_Original_FirstOrder_Shape', fold 1:
+  results/external/PET_Original_FirstOrder_Shape.npz
+
+The CV benchmark tried to load the external method file you supplied through:
+
+  --method PET_Original_FirstOrder_Shape=results/external/PET_Original_FirstOrder_Shape.npz
+
+but that NPZ does not exist.
+
+External methods must be created BEFORE running benchmark_retrieval_cv.py.
+They can be either:
+  1. one global NPZ with all patients; or
+  2. a fold-specific template containing {fold}.
+
+For radiomics, create patient-level NPZ descriptors from your radiomics CSV.
+
+================================================================================
+1. INSTALL THE RADIOMICS/EXTERNAL BASELINE EXPORTER
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_export_radiomics_external_baselines_patch_v088.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/baselines/export_tabular_baseline_npz.py
+
+python -m py_compile scripts/baselines/export_tabular_baseline_npz.py
+
+================================================================================
+2. SET STUDY PATHS
+================================================================================
+
+export STUDY_TAG="pre_b4_increased_common_cv5_seed4"
+
+export RESULTS_ROOT="results/$STUDY_TAG"
+export CLINICAL_CSV="data/common_cohorts/$STUDY_TAG/clinical_labels_common.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export INTERNAL_ROOT="$RESULTS_ROOT/internal_cv"
+export BENCHMARK_OUT="$RESULTS_ROOT/benchmark"
+
+test -s "$CLINICAL_CSV" || { echo "[FAIL] Missing CLINICAL_CSV=$CLINICAL_CSV"; exit 1; }
+test -s "$CV_MANIFEST" || { echo "[FAIL] Missing CV_MANIFEST=$CV_MANIFEST"; exit 1; }
+
+for FOLD in 1 2 3 4 5; do
+  for METHOD in B1 B2 B3; do
+    test -s "$INTERNAL_ROOT/fold_${FOLD}/embeddings/${METHOD}_hotspot.npz" \
+      || { echo "[FAIL] Missing internal embedding: $INTERNAL_ROOT/fold_${FOLD}/embeddings/${METHOD}_hotspot.npz"; exit 1; }
+  done
+done
+
+================================================================================
+3. EXPORT RADIOMICS BASELINES TO NPZ
+================================================================================
+
+# Replace this with your actual radiomics CSV.
+# It must contain patient_id and radiomics columns.
+export RADIOMICS_CSV="data/radiomics/pet_radiomics_original_features.csv"
+
+test -s "$RADIOMICS_CSV" || { echo "[FAIL] Missing RADIOMICS_CSV=$RADIOMICS_CSV"; exit 1; }
+
+export EXTERNAL_DIR="$RESULTS_ROOT/external_baselines"
+mkdir -p "$EXTERNAL_DIR"
+
+# 3A. Your missing method: first-order + shape original PET radiomics
+python scripts/baselines/export_tabular_baseline_npz.py \
+  --csv "$RADIOMICS_CSV" \
+  --patient_col patient_id \
+  --preset original_firstorder_shape \
+  --out_npz "$EXTERNAL_DIR/PET_Original_FirstOrder_Shape.npz"
+
+# 3B. Texture-only original PET radiomics
+python scripts/baselines/export_tabular_baseline_npz.py \
+  --csv "$RADIOMICS_CSV" \
+  --patient_col patient_id \
+  --preset original_texture \
+  --out_npz "$EXTERNAL_DIR/PET_Original_Texture.npz"
+
+# 3C. All original PET radiomics
+python scripts/baselines/export_tabular_baseline_npz.py \
+  --csv "$RADIOMICS_CSV" \
+  --patient_col patient_id \
+  --preset original_all \
+  --out_npz "$EXTERNAL_DIR/PET_Original_AllRadiomics.npz"
+
+# 3D. Optional: all numeric non-label columns
+python scripts/baselines/export_tabular_baseline_npz.py \
+  --csv "$RADIOMICS_CSV" \
+  --patient_col patient_id \
+  --preset all_numeric \
+  --out_npz "$EXTERNAL_DIR/PET_AllNumeric_Radiomics.npz"
+
+================================================================================
+4. AUDIT COVERAGE OF EXTERNAL METHODS AGAINST CV PATIENTS
+================================================================================
+
+python - <<'PY'
+import os
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+clinical = pd.read_csv(os.environ["CLINICAL_CSV"])
+cv = pd.read_csv(os.environ["CV_MANIFEST"])
+
+required = set(cv["patient_id"].astype(str))
+external_dir = Path(os.environ["EXTERNAL_DIR"])
+
+for npz_path in sorted(external_dir.glob("*.npz")):
+    data = np.load(npz_path, allow_pickle=True)
+    key = "pids" if "pids" in data.files else "patient_ids"
+    pids = set(map(str, data[key].tolist()))
+    missing = sorted(required - pids)
+    extra = sorted(pids - set(clinical["patient_id"].astype(str)))
+    print(f"\n{npz_path.name}")
+    print(f"  patients in NPZ: {len(pids)}")
+    print(f"  required CV patients: {len(required)}")
+    print(f"  missing required: {len(missing)}")
+    if missing[:10]:
+        print("  first missing:", missing[:10])
+    print(f"  extra outside clinical common: {len(extra)}")
+PY
+
+================================================================================
+5. RERUN THE BENCHMARK WITH INTERNAL ABLATIONS + RADIOMICS EXTERNAL METHODS
+================================================================================
+
+mkdir -p "$BENCHMARK_OUT"
+
+python scripts/benchmark_retrieval_cv.py \
+  --method "B3_hotspot=$INTERNAL_ROOT/fold_{fold}/embeddings/B3_hotspot.npz" \
+  --method "B3_global=$INTERNAL_ROOT/fold_{fold}/embeddings/B3_global.npz" \
+  --method "B2_hotspot=$INTERNAL_ROOT/fold_{fold}/embeddings/B2_hotspot.npz" \
+  --method "B2_global=$INTERNAL_ROOT/fold_{fold}/embeddings/B2_global.npz" \
+  --method "B1_hotspot=$INTERNAL_ROOT/fold_{fold}/embeddings/B1_hotspot.npz" \
+  --method "B1_global=$INTERNAL_ROOT/fold_{fold}/embeddings/B1_global.npz" \
+  --method "PET_Original_FirstOrder_Shape=$EXTERNAL_DIR/PET_Original_FirstOrder_Shape.npz" \
+  --method "PET_Original_Texture=$EXTERNAL_DIR/PET_Original_Texture.npz" \
+  --method "PET_Original_AllRadiomics=$EXTERNAL_DIR/PET_Original_AllRadiomics.npz" \
+  --fitted_methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global \
+  --labels_csv "$CLINICAL_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --label_cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 4 \
+  --out_dir "$BENCHMARK_OUT"
+
+================================================================================
+6. COMPARE AGAINST ADDITIONAL EXTERNAL METHODS
+================================================================================
+
+For another external method, prepare an NPZ with:
+
+  pids: patient IDs
+  z:    patient-level embedding matrix
+
+Then add another --method line, for example:
+
+  --method "External_CONCH_PET_MIP=results/external/External_CONCH_PET_MIP.npz"
+
+or fold-specific:
+
+  --method "External_FoldSpecific=results/external/fold_{fold}/External_FoldSpecific.npz"
+
+Do NOT add external methods to --fitted_methods unless that method has
+separate fold-specific train-only fitting.
+
+================================================================================
+7. RESUME FULL PIPELINE WITHOUT RETRAINING
+================================================================================
+
+After exporting radiomics NPZs, you can also resume your v0.8.6 pipeline using
+--skip-training and external method paths that actually exist:
+
+python scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "data/common_cohorts/$STUDY_TAG/module1_tiles_common.csv" \
+  --pet-json-folder "data/common_cohorts/$STUDY_TAG/tile_embeddings_json/PET" \
+  --hne-json-folder "data/common_cohorts/$STUDY_TAG/tile_embeddings_json/hne" \
+  --pet-image-dir data/PET_image_mask \
+  --seed 4 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --external-method "PET_Original_FirstOrder_Shape=$EXTERNAL_DIR/PET_Original_FirstOrder_Shape.npz" \
+  --external-method "PET_Original_Texture=$EXTERNAL_DIR/PET_Original_Texture.npz" \
+  --external-method "PET_Original_AllRadiomics=$EXTERNAL_DIR/PET_Original_AllRadiomics.npz" \
+  --skip-training
+
+================================================================================
+8. EXPECTED BENCHMARK OUTPUTS
+================================================================================
+
+$BENCHMARK_OUT/
+  cv_metrics_summary.csv
+  cv_pairwise_significance.csv
+  subgroup_metrics_summary.csv
+  per_query_results.csv
+  benchmark_protocol.json
+
+Internal ablations:
+  B3_hotspot vs B3_global
+  B2_hotspot vs B2_global
+  B1_hotspot vs B1_global
+  B1 vs B2 vs B3
+
+External comparisons:
+  PET_Original_FirstOrder_Shape
+  PET_Original_Texture
+  PET_Original_AllRadiomics
+  any additional --method entries
+
+================================================================================
+END
+================================================================================

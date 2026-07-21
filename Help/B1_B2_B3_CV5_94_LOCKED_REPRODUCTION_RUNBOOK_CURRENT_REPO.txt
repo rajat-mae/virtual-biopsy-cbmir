@@ -1,0 +1,967 @@
+================================================================================
+LOCKED REPRODUCTION RUNBOOK
+FIVE-FOLD B1 / B2 / B3 EXPERIMENT ON THE CURRENT 94-PATIENT EVALUATION COHORT
+Repository: ~/projects/vb_b4
+Environment: Conda environment vb_b4
+Purpose: Re-run the already validated B1/B2/B3 comparative experiment without
+         changing the cohort, cross-validation splits, data scope, methods or
+         evaluation design.
+================================================================================
+
+IMPORTANT REPRODUCTION PRINCIPLES
+---------------------------------
+1. This runbook reuses the existing locked fold manifests:
+     data/splits/cv5_seed0/fold_1.csv ... fold_5.csv
+     data/splits/cv5_seed0/cv_manifest_long.csv
+
+   DO NOT run scripts/make_cv_manifest.py for an exact re-run. Recreating folds,
+   even with the same command, is unnecessary and risks changing the locked
+   experiment if input files have changed.
+
+2. This runbook copies the existing successful B1/B2/B3 fold YAML files and
+   changes only each output directory. The existing configuration files under:
+     configs/cv/b1_fold_<fold>.yaml
+     configs/cv/b2_fold_<fold>.yaml
+     configs/cv/b3_fold_<fold>.yaml
+   are treated as the protocol source of truth.
+
+3. Existing valid results under results/cv and the existing benchmark outputs
+   are NOT overwritten. New outputs are written under:
+     results/rerun_b1_b2_b3_cv5_94_locked/
+     results/rerun_b1_b2_b3_cv5_94_locked_benchmark/
+
+4. The current evaluation cohort is expected to contain 94 patients. The locked
+   folds are expected to evaluate:
+     folds 1-4: 67 train-gallery, 8 validation, 19 test-query patients
+     fold 5:    68 train-gallery, 8 validation, 18 test-query patients
+
+5. B1/B2/B3 scientific roles:
+     B1 = teacher-to-PET student baseline without H&E-derived PET tile
+          pseudo-label supervision.
+     B2 = raw PET--H&E cosine matching ablation; not the preferred model.
+     B3 = preferred aligned-space method; PET--H&E alignment is fitted on
+          training-fold patients only, frozen, and used for H&E-informed weak
+          PET-tile supervision before PET-only student inference.
+
+6. This runbook reproduces the B1/B2/B3 retrieval comparison only. It does not
+   run B4a/B4b, literature baselines or the broad-ROI hotspot-validation study.
+
+================================================================================
+SECTION 0. ENTER THE CURRENT REPOSITORY AND ACTIVATE THE CLEAN CONDA ENVIRONMENT
+================================================================================
+
+# Start in a fresh terminal or ensure that no nested Python virtual environment
+# is active. The prompt should show (vb_b4) only, not (.venv) (base).
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export REPO="$HOME/projects/vb_b4"
+export CV_DIR="data/splits/cv5_seed0"
+export LOCKED_CFG_DIR="configs/cv"
+
+# New output locations for the reproduction run. These do not overwrite the
+# existing validated results.
+export RERUN_NAME="rerun_b1_b2_b3_cv5_94_locked"
+export RERUN_CFG_DIR="configs/${RERUN_NAME}"
+export RERUN_ROOT="results/${RERUN_NAME}"
+export RERUN_BENCHMARK_DIR="results/${RERUN_NAME}_benchmark"
+export RERUN_ARCHIVE_DIR="run_archive/${RERUN_NAME}"
+
+# Current comparison label file used in the completed analysis.
+export LABELS_CSV="data/clinical_labels.csv"
+export CV_MANIFEST_CSV="${CV_DIR}/cv_manifest_long.csv"
+
+# CPU is the conservative reproducible setting for this compact B1/B2/B3 run.
+# Change this only if the locked YAML files already specify CUDA and you are
+# intentionally reproducing a GPU run.
+export DEVICE="cpu"
+
+echo "[INFO] Repository: $REPO"
+echo "[INFO] Conda env: ${CONDA_DEFAULT_ENV:-<unset>}"
+echo "[INFO] Rerun outputs: $RERUN_ROOT"
+echo "[INFO] Benchmark outputs: $RERUN_BENCHMARK_DIR"
+
+================================================================================
+SECTION 1. VERIFY THE RUNTIME ENVIRONMENT AND REPOSITORY INSTALLATION
+================================================================================
+
+# Confirm there is no nested virtualenv and that core native packages import.
+echo "CONDA_PREFIX=${CONDA_PREFIX:-<unset>}"
+echo "VIRTUAL_ENV=${VIRTUAL_ENV:-<unset>}"
+which python
+python --version
+
+python - <<'PY'
+import sys
+import numpy
+import pandas
+import torch
+import yaml
+
+print("[OK] Python:", sys.executable)
+print("[OK] NumPy:", numpy.__version__)
+print("[OK] pandas:", pandas.__version__)
+print("[OK] torch:", torch.__version__)
+print("[OK] CUDA available:", torch.cuda.is_available())
+print("[OK] YAML import succeeded")
+PY
+
+# Repository runtime diagnostic. It should report no nested Conda/virtualenv.
+python scripts/diagnose_runtime_environment.py
+
+# Optional but recommended: run packaged regression tests before a fresh rerun.
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 pytest -q
+
+================================================================================
+SECTION 2. VERIFY AND LOCK THE CURRENT 94-PATIENT CROSS-VALIDATION MANIFEST
+================================================================================
+
+# IMPORTANT:
+# This section does NOT regenerate the split. It checks that the current locked
+# manifest is the 94-patient CV protocol already used for the valid comparison.
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+
+cv_path = Path("data/splits/cv5_seed0/cv_manifest_long.csv")
+assert cv_path.exists(), f"Missing locked CV manifest: {cv_path}"
+
+cv = pd.read_csv(cv_path)
+required = {"patient_id", "fold", "split"}
+missing = required - set(cv.columns)
+assert not missing, f"CV manifest missing columns: {sorted(missing)}"
+
+cv["patient_id"] = cv["patient_id"].astype(str)
+expected_splits = {"train", "val", "test"}
+assert set(cv["split"].unique()) <= expected_splits, "Unexpected split labels in CV manifest."
+assert sorted(cv["fold"].unique().tolist()) == [1, 2, 3, 4, 5], "Expected folds 1-5."
+
+unique_patients = sorted(cv["patient_id"].unique())
+assert len(unique_patients) == 94, (
+    f"Expected the locked 94-patient cohort, found {len(unique_patients)} patients. "
+    "Stop: this is not the completed experiment's cohort."
+)
+
+# Each patient must appear once in each fold and be test exactly once.
+per_patient_rows = cv.groupby("patient_id").size()
+assert (per_patient_rows == 5).all(), "Every patient must occur exactly once in each of five folds."
+test_counts = cv.loc[cv["split"] == "test"].groupby("patient_id").size()
+assert len(test_counts) == 94 and (test_counts == 1).all(), (
+    "Each patient must occur in the held-out test partition exactly once."
+)
+
+counts = cv.groupby(["fold", "split"]).size().unstack(fill_value=0).sort_index()
+print("\n[INFO] Locked fold counts:")
+print(counts.to_string())
+
+expected = {
+    1: {"train": 67, "val": 8, "test": 19},
+    2: {"train": 67, "val": 8, "test": 19},
+    3: {"train": 67, "val": 8, "test": 19},
+    4: {"train": 67, "val": 8, "test": 19},
+    5: {"train": 68, "val": 8, "test": 18},
+}
+for fold, exp in expected.items():
+    for split, n in exp.items():
+        observed = int(counts.loc[fold, split])
+        assert observed == n, f"Unexpected fold {fold} {split} count: {observed} != {n}"
+
+# Confirm that each fold-specific CSV agrees with the long manifest.
+for fold in range(1, 6):
+    fold_path = Path(f"data/splits/cv5_seed0/fold_{fold}.csv")
+    assert fold_path.exists(), f"Missing: {fold_path}"
+    f = pd.read_csv(fold_path).sort_values(["split", "patient_id"]).reset_index(drop=True)
+    expected_f = (
+        cv.loc[cv["fold"] == fold, ["patient_id", "split"]]
+        .sort_values(["split", "patient_id"])
+        .reset_index(drop=True)
+    )
+    assert f.equals(expected_f), f"fold_{fold}.csv does not match cv_manifest_long.csv."
+
+audit = {
+    "status": "locked_cv_manifest_verified",
+    "n_patients": len(unique_patients),
+    "fold_counts": counts.to_dict(orient="index"),
+    "note": "This manifest is reused; it is not regenerated during the B1/B2/B3 reproduction run."
+}
+Path("results").mkdir(exist_ok=True)
+Path("results/locked_cv5_94_manifest_verification.json").write_text(
+    json.dumps(audit, indent=2), encoding="utf-8"
+)
+print("\n[OK] Locked 94-patient, five-fold manifest verified.")
+print("[OK] Saved: results/locked_cv5_94_manifest_verification.json")
+PY
+
+# Confirm clinical label coverage for all locked patients.
+python - <<'PY'
+import pandas as pd
+
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+labels = pd.read_csv("data/clinical_labels.csv", encoding_errors="replace")
+labels["patient_id"] = labels["patient_id"].astype(str)
+
+required_cols = {"patient_id", "Clinical_Stage", "Survival", "Sex", "Treatment_Group"}
+missing_cols = required_cols - set(labels.columns)
+assert not missing_cols, f"Clinical file missing required columns: {sorted(missing_cols)}"
+
+locked_ids = set(cv["patient_id"].astype(str))
+label_ids = set(labels["patient_id"])
+missing_ids = sorted(locked_ids - label_ids)
+assert not missing_ids, f"Clinical labels missing locked CV patients: {missing_ids[:20]}"
+
+print(f"[OK] Clinical labels available for all {len(locked_ids)} locked CV patients.")
+PY
+
+================================================================================
+SECTION 3. ARCHIVE THE EXISTING VALID B1/B2/B3 OUTPUTS BEFORE THE RERUN
+================================================================================
+
+# Preserve the already valid comparative outputs and configuration provenance
+# before starting a fresh run.
+
+mkdir -p "$RERUN_ARCHIVE_DIR/original_locked_outputs"
+mkdir -p "$RERUN_ARCHIVE_DIR/original_locked_configs"
+mkdir -p "$RERUN_ARCHIVE_DIR/original_locked_splits"
+
+cp -r "$LOCKED_CFG_DIR"/b1_fold_*.yaml "$RERUN_ARCHIVE_DIR/original_locked_configs/" 2>/dev/null || true
+cp -r "$LOCKED_CFG_DIR"/b2_fold_*.yaml "$RERUN_ARCHIVE_DIR/original_locked_configs/" 2>/dev/null || true
+cp -r "$LOCKED_CFG_DIR"/b3_fold_*.yaml "$RERUN_ARCHIVE_DIR/original_locked_configs/" 2>/dev/null || true
+cp -r "$CV_DIR"/* "$RERUN_ARCHIVE_DIR/original_locked_splits/" 2>/dev/null || true
+
+# Copy completed benchmark tables if present.
+for d in \
+  results/cv5_benchmark_B1_B2_B3 \
+  results/cv5_benchmark_B3_internal \
+  results/cv5_benchmark; do
+  if [ -d "$d" ]; then
+    mkdir -p "$RERUN_ARCHIVE_DIR/original_locked_outputs/$(basename "$d")"
+    cp -r "$d"/* "$RERUN_ARCHIVE_DIR/original_locked_outputs/$(basename "$d")/" 2>/dev/null || true
+  fi
+done
+
+# Save hashes for all critical locked inputs and old result tables that exist.
+python - <<'PY'
+from pathlib import Path
+import hashlib
+import json
+
+patterns = [
+    "data/clinical_labels.csv",
+    "data/module1_tiles_common.csv",
+    "data/splits/cv5_seed0/*.csv",
+    "data/splits/cv5_seed0/*.json",
+    "configs/cv/b1_fold_*.yaml",
+    "configs/cv/b2_fold_*.yaml",
+    "configs/cv/b3_fold_*.yaml",
+    "results/cv5_benchmark_B1_B2_B3/*.csv",
+    "results/cv5_benchmark_B3_internal/*.csv",
+    "results/cv5_benchmark/*.csv",
+]
+files = []
+for pattern in patterns:
+    files.extend(sorted(Path(".").glob(pattern)))
+files = sorted(set(files))
+
+hashes = []
+for path in files:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    hashes.append({"path": str(path), "sha256": digest, "bytes": path.stat().st_size})
+
+out = Path("run_archive/rerun_b1_b2_b3_cv5_94_locked/original_locked_file_hashes.json")
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(json.dumps(hashes, indent=2), encoding="utf-8")
+print(f"[OK] Locked-file hashes saved: {out} ({len(hashes)} files)")
+PY
+
+================================================================================
+SECTION 4. AUDIT EXISTING SUCCESSFUL B1/B2/B3 CONFIGURATIONS
+================================================================================
+
+# This section confirms that B1/B2/B3 use the same current data scope and records
+# all relevant method-specific settings. Do not alter the current locked YAMLs.
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+import yaml
+
+rows = []
+for method in ["b1", "b2", "b3"]:
+    for fold in range(1, 6):
+        path = Path(f"configs/cv/{method}_fold_{fold}.yaml")
+        assert path.exists(), f"Missing locked config: {path}"
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+        alignment = cfg.get("alignment", {})
+        rows.append({
+            "method": method.upper(),
+            "fold": fold,
+            "config_file": str(path),
+            "pet_json_folder": cfg["paths"]["pet_json_folder"],
+            "hne_json_folder": cfg["paths"]["hne_json_folder"],
+            "module1_tiles_csv": cfg["paths"]["module1_tiles_csv"],
+            "split_manifest": cfg["paths"]["split_manifest"],
+            "original_out_dir": cfg["paths"]["out_dir"],
+            "d_pet_in": cfg["model"]["d_pet_in"],
+            "d_he_in": cfg["model"]["d_he_in"],
+            "d_model": cfg["model"]["d_model"],
+            "teacher_epochs": cfg["training"]["teacher_epochs"],
+            "student_epochs": cfg["training"]["student_epochs"],
+            "device": cfg["training"]["device"],
+            "seed": cfg["training"]["seed"],
+            "lr": cfg["training"]["lr"],
+            "weight_decay": cfg["training"]["weight_decay"],
+            "legacy_optimizer_reset": cfg["training"].get("legacy_reset_teacher_optimizer_each_epoch", False),
+            "teacher_tile_pseudo_weight": cfg["loss_weights"]["teacher_tile_pseudo"],
+            "raw_tile_pseudo_from_he": cfg["preprocessing"].get("tile_pseudo_from_he", False),
+            "aligned_tile_pseudo_from_he": cfg["preprocessing"].get("aligned_tile_pseudo_from_he", False),
+            "alignment_enabled": alignment.get("enabled", False),
+            "alignment_epochs": alignment.get("epochs", None),
+            "alignment_fit_partition": alignment.get("fit_partition", None),
+            "alignment_frozen_before_teacher": alignment.get("freeze_before_teacher_supervision", None),
+            "alignment_min_similarity": alignment.get("minimum_tile_similarity", None),
+        })
+
+df = pd.DataFrame(rows)
+out_csv = Path("run_archive/rerun_b1_b2_b3_cv5_94_locked/locked_config_audit.csv")
+out_csv.parent.mkdir(parents=True, exist_ok=True)
+df.to_csv(out_csv, index=False)
+
+print(df.to_string(index=False))
+print(f"\n[OK] Saved: {out_csv}")
+
+# Fair-comparison data-scope checks.
+for fold in range(1, 6):
+    sub = df[df["fold"] == fold]
+    assert sub["pet_json_folder"].nunique() == 1, f"Fold {fold}: PET folder differs by method."
+    assert sub["hne_json_folder"].nunique() == 1, f"Fold {fold}: H&E folder differs by method."
+    assert sub["module1_tiles_csv"].nunique() == 1, f"Fold {fold}: Module-1 CSV differs by method."
+    assert sub["split_manifest"].nunique() == 1, f"Fold {fold}: Split manifest differs by method."
+    assert sub["teacher_epochs"].nunique() == 1, f"Fold {fold}: teacher epochs differ by method."
+    assert sub["student_epochs"].nunique() == 1, f"Fold {fold}: student epochs differ by method."
+
+# Method-definition checks.
+b1 = df[df.method == "B1"].iloc[0]
+b2 = df[df.method == "B2"].iloc[0]
+b3 = df[df.method == "B3"].iloc[0]
+assert not bool(b1["raw_tile_pseudo_from_he"]) and not bool(b1["aligned_tile_pseudo_from_he"])
+assert bool(b2["raw_tile_pseudo_from_he"]) and not bool(b2["aligned_tile_pseudo_from_he"])
+assert bool(b3["aligned_tile_pseudo_from_he"]) and bool(b3["alignment_enabled"])
+assert b3["alignment_fit_partition"] == "train_only"
+assert bool(b3["alignment_frozen_before_teacher"])
+assert not bool(b1["legacy_optimizer_reset"])
+assert not bool(b2["legacy_optimizer_reset"])
+assert not bool(b3["legacy_optimizer_reset"])
+
+epochs = sorted(df["teacher_epochs"].unique().tolist())
+if max(epochs) <= 1:
+    print("\n[WARNING] The locked experiment uses one teacher epoch and is a smoke-test run.")
+    print("[WARNING] Re-running it reproduces software output, not a final trained model.")
+else:
+    print("\n[OK] Locked configuration records non-smoke teacher/student training epochs.")
+
+print("[OK] B1/B2/B3 method definitions and shared fold scope validated.")
+PY
+
+================================================================================
+SECTION 5. VERIFY CURRENT DATA FILES REFERENCED BY THE LOCKED CONFIGURATIONS
+================================================================================
+
+# This audit reads the configured input paths from the successful B3 fold-1 YAML
+# and confirms that sufficient PET/H&E patient JSONs exist for the locked CV IDs.
+# Because the original successful run already completed, this is a reproduction
+# safeguard, not a cohort-redefinition step.
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+import yaml
+
+cfg = yaml.safe_load(Path("configs/cv/b3_fold_1.yaml").read_text(encoding="utf-8"))
+pet_dir = Path(cfg["paths"]["pet_json_folder"])
+hne_dir = Path(cfg["paths"]["hne_json_folder"])
+module1_csv = Path(cfg["paths"]["module1_tiles_csv"])
+
+assert pet_dir.exists(), f"Missing configured PET JSON folder: {pet_dir}"
+assert hne_dir.exists(), f"Missing configured H&E JSON folder: {hne_dir}"
+assert module1_csv.exists(), f"Missing configured Module-1 CSV: {module1_csv}"
+
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+locked_ids = sorted(cv["patient_id"].astype(str).unique())
+module1 = pd.read_csv(module1_csv, encoding_errors="replace")
+module1["patient_id"] = module1["patient_id"].astype(str)
+
+def locate(folder, pid, kind):
+    for name in [
+        f"{pid}_tile_embeddings.json",
+        f"{pid}_tile_embeddings_{kind}.json",
+        f"{pid}_tile_embeddings({kind}).json",
+        f"{pid}.json",
+    ]:
+        path = folder / name
+        if path.exists():
+            return path
+    return None
+
+missing_pet, missing_hne, missing_m1 = [], [], []
+bad_pet_dim, bad_hne_dim = [], []
+
+for pid in locked_ids:
+    pet = locate(pet_dir, pid, "pet")
+    hne = locate(hne_dir, pid, "hne")
+    if pet is None:
+        missing_pet.append(pid)
+    else:
+        records = json.loads(pet.read_text(encoding="utf-8"))
+        if not records or len(records[0].get("embedding", [])) != 512:
+            bad_pet_dim.append(pid)
+    if hne is None:
+        missing_hne.append(pid)
+    else:
+        records = json.loads(hne.read_text(encoding="utf-8"))
+        if not records or len(records[0].get("embedding", [])) != 512:
+            bad_hne_dim.append(pid)
+    if pid not in set(module1["patient_id"]):
+        missing_m1.append(pid)
+
+assert not missing_pet, f"Locked patients missing PET JSON: {missing_pet[:20]}"
+assert not missing_hne, f"Locked patients missing H&E JSON: {missing_hne[:20]}"
+assert not missing_m1, f"Locked patients missing Module-1 rows: {missing_m1[:20]}"
+assert not bad_pet_dim, f"Locked patients with invalid PET first-record dimension: {bad_pet_dim[:20]}"
+assert not bad_hne_dim, f"Locked patients with invalid H&E first-record dimension: {bad_hne_dim[:20]}"
+
+print("[OK] Configured PET folder:", pet_dir)
+print("[OK] Configured H&E folder:", hne_dir)
+print("[OK] Configured Module-1 CSV:", module1_csv)
+print(f"[OK] Required PET/H&E/Module-1 input availability verified for {len(locked_ids)} locked patients.")
+PY
+
+================================================================================
+SECTION 6. CREATE NEW RERUN CONFIGURATIONS WITHOUT CHANGING THE LOCKED PROTOCOL
+================================================================================
+
+# Copy the current successful fold configurations. The only permitted amendment
+# is paths.out_dir, which is redirected to a separate rerun results directory.
+
+rm -rf "$RERUN_CFG_DIR"
+mkdir -p "$RERUN_CFG_DIR"
+mkdir -p "$RERUN_ROOT/logs"
+
+python - <<'PY'
+from pathlib import Path
+import os
+import json
+import yaml
+
+source_dir = Path(os.environ["LOCKED_CFG_DIR"])
+target_dir = Path(os.environ["RERUN_CFG_DIR"])
+results_root = Path(os.environ["RERUN_ROOT"])
+target_dir.mkdir(parents=True, exist_ok=True)
+
+written = []
+for method_upper, method_lower in [("B1", "b1"), ("B2", "b2"), ("B3", "b3")]:
+    for fold in range(1, 6):
+        source = source_dir / f"{method_lower}_fold_{fold}.yaml"
+        assert source.exists(), f"Missing source config: {source}"
+        cfg = yaml.safe_load(source.read_text(encoding="utf-8"))
+
+        # Do not change data scope, folds, hyperparameters or method flags.
+        cfg["paths"]["out_dir"] = str(results_root / f"fold_{fold}" / method_upper)
+        cfg["experiment_name"] = f"{cfg['experiment_name']}_locked_reproduction"
+
+        target = target_dir / f"{method_lower}_fold_{fold}.yaml"
+        target.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+        written.append({
+            "method": method_upper,
+            "fold": fold,
+            "source_config": str(source),
+            "rerun_config": str(target),
+            "out_dir": cfg["paths"]["out_dir"],
+            "split_manifest": cfg["paths"]["split_manifest"],
+        })
+
+audit_path = target_dir / "rerun_config_mapping.json"
+audit_path.write_text(json.dumps(written, indent=2), encoding="utf-8")
+print(f"[OK] Wrote {len(written)} rerun YAMLs to {target_dir}")
+print(f"[OK] Saved mapping: {audit_path}")
+PY
+
+# Show all commands without training.
+for FOLD in 1 2 3 4 5; do
+  python scripts/run_distillation_config.py --config "$RERUN_CFG_DIR/b1_fold_${FOLD}.yaml" --dry_run
+  python scripts/run_distillation_config.py --config "$RERUN_CFG_DIR/b2_fold_${FOLD}.yaml" --dry_run
+  python scripts/run_distillation_config.py --config "$RERUN_CFG_DIR/b3_fold_${FOLD}.yaml" --dry_run
+done | tee "$RERUN_ROOT/logs/dry_run_commands.log"
+
+================================================================================
+SECTION 7. TRAIN B1, B2 AND B3 IN ALL FIVE LOCKED FOLDS
+================================================================================
+
+# Run the three methods sequentially for reproducibility. The output files are
+# written only to the rerun root. Use OMP/MKL single-thread limits to reduce
+# non-deterministic CPU scheduling effects and avoid excessive WSL thread use.
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+for FOLD in 1 2 3 4 5; do
+  echo "======================================================================"
+  echo "[RUN] B1 fold ${FOLD}: no H&E-derived PET tile pseudo-label term"
+  echo "======================================================================"
+  python scripts/run_distillation_config.py \
+    --config "$RERUN_CFG_DIR/b1_fold_${FOLD}.yaml" \
+    2>&1 | tee "$RERUN_ROOT/logs/b1_fold_${FOLD}.log"
+
+  echo "======================================================================"
+  echo "[RUN] B2 fold ${FOLD}: raw PET--H&E pseudo-label ablation"
+  echo "======================================================================"
+  python scripts/run_distillation_config.py \
+    --config "$RERUN_CFG_DIR/b2_fold_${FOLD}.yaml" \
+    2>&1 | tee "$RERUN_ROOT/logs/b2_fold_${FOLD}.log"
+
+  echo "======================================================================"
+  echo "[RUN] B3 fold ${FOLD}: train-fold aligned PET--H&E supervision"
+  echo "======================================================================"
+  python scripts/run_distillation_config.py \
+    --config "$RERUN_CFG_DIR/b3_fold_${FOLD}.yaml" \
+    2>&1 | tee "$RERUN_ROOT/logs/b3_fold_${FOLD}.log"
+done
+
+# Check that required checkpoints and B3 alignment audit files were written.
+python - <<'PY'
+from pathlib import Path
+import os
+
+root = Path(os.environ["RERUN_ROOT"])
+for fold in range(1, 6):
+    for method in ["B1", "B2", "B3"]:
+        ckpt = root / f"fold_{fold}" / method / "student_pet_only.pt"
+        assert ckpt.exists(), f"Missing student checkpoint: {ckpt}"
+        print("[OK]", ckpt)
+    for name in [
+        "cross_modal_aligner.pt",
+        "alignment_metadata.json",
+        "alignment_training_patients.csv",
+        "teacher_tile_pseudo_label_coverage.csv",
+    ]:
+        path = root / f"fold_{fold}" / "B3" / name
+        assert path.exists(), f"Missing B3 audit output: {path}"
+        print("[OK]", path)
+PY
+
+================================================================================
+SECTION 8. AUDIT B3 ALIGNMENT LEAKAGE AND PSEUDO-LABEL COVERAGE
+================================================================================
+
+# B3 alignment is allowed to fit on declared train patients only. Neither inner
+# validation nor outer test patients may enter the alignment fitting stage.
+
+python - <<'PY'
+from pathlib import Path
+import os
+import pandas as pd
+
+root = Path(os.environ["RERUN_ROOT"])
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+audit_rows = []
+
+for fold in range(1, 6):
+    fitted_path = root / f"fold_{fold}" / "B3" / "alignment_training_patients.csv"
+    fitted = set(pd.read_csv(fitted_path)["patient_id"].astype(str))
+    train = set(cv.loc[(cv.fold == fold) & (cv.split == "train"), "patient_id"].astype(str))
+    val = set(cv.loc[(cv.fold == fold) & (cv.split == "val"), "patient_id"].astype(str))
+    test = set(cv.loc[(cv.fold == fold) & (cv.split == "test"), "patient_id"].astype(str))
+
+    leaked_val = sorted(fitted & val)
+    leaked_test = sorted(fitted & test)
+    outside_train = sorted(fitted - train)
+    not_fitted_from_train = sorted(train - fitted)
+
+    assert not leaked_val, f"B3 fold {fold}: validation leakage: {leaked_val}"
+    assert not leaked_test, f"B3 fold {fold}: test leakage: {leaked_test}"
+    assert not outside_train, f"B3 fold {fold}: fitted IDs outside declared train: {outside_train}"
+
+    audit_rows.append({
+        "fold": fold,
+        "declared_train": len(train),
+        "aligner_fit_patients": len(fitted),
+        "declared_val": len(val),
+        "declared_test": len(test),
+        "train_not_used_for_alignment": len(not_fitted_from_train),
+        "validation_leakage": len(leaked_val),
+        "test_leakage": len(leaked_test),
+        "unused_train_ids": ";".join(not_fitted_from_train),
+    })
+
+audit = pd.DataFrame(audit_rows)
+audit.to_csv(root / "B3_alignment_split_audit.csv", index=False)
+print(audit.to_string(index=False))
+print("\n[OK] B3 aligner used train-only patients; no validation/test leakage.")
+print("[OK] Saved:", root / "B3_alignment_split_audit.csv")
+PY
+
+# Summarise the fraction of PET tiles accepted for aligned-space weak H&E
+# supervision. Coverage should be reported alongside B3 results.
+python - <<'PY'
+from pathlib import Path
+import os
+import pandas as pd
+
+root = Path(os.environ["RERUN_ROOT"])
+combined = []
+
+for fold in range(1, 6):
+    path = root / f"fold_{fold}" / "B3" / "teacher_tile_pseudo_label_coverage.csv"
+    df = pd.read_csv(path)
+    df["fold"] = fold
+    combined.append(df)
+
+all_cov = pd.concat(combined, ignore_index=True)
+all_cov.to_csv(root / "B3_teacher_tile_pseudo_label_coverage_all_folds.csv", index=False)
+
+summary = (
+    all_cov.groupby("fold", as_index=False)
+    .apply(lambda x: pd.Series({
+        "n_patients": len(x),
+        "n_pet_tiles": int(x["n_pet_tiles"].sum()),
+        "n_pseudo_labels_assigned": int(x["n_pseudo_labels_assigned"].sum()),
+        "weighted_coverage": float(x["n_pseudo_labels_assigned"].sum() / max(1, x["n_pet_tiles"].sum())),
+        "median_patient_coverage": float(x["pseudo_label_coverage"].median()),
+        "min_patient_coverage": float(x["pseudo_label_coverage"].min()),
+        "max_patient_coverage": float(x["pseudo_label_coverage"].max()),
+    }), include_groups=False)
+    .reset_index(drop=True)
+)
+summary.to_csv(root / "B3_teacher_tile_pseudo_label_coverage_summary.csv", index=False)
+print(summary.to_string(index=False))
+print("\n[OK] Saved B3 coverage summaries under", root)
+PY
+
+================================================================================
+SECTION 9. EXPORT FOLD-SPECIFIC HOTSPOT AND GLOBAL RETRIEVAL EMBEDDINGS
+================================================================================
+
+# The retrieval index builder runs the fold-trained PET-only student over the
+# configured PET/Module-1 cohort. It writes z_hot and z_global for all available
+# indexed patients. The CV evaluator subsequently restricts each fold to the
+# declared training gallery and held-out test queries.
+
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "$RERUN_ROOT/fold_${FOLD}/embeddings"
+
+  for METHOD_UPPER in B1 B2 B3; do
+    METHOD_LOWER=$(echo "$METHOD_UPPER" | tr '[:upper:]' '[:lower:]')
+    CFG="$RERUN_CFG_DIR/${METHOD_LOWER}_fold_${FOLD}.yaml"
+
+    PET_DIR=$(python - <<PY
+import yaml
+cfg = yaml.safe_load(open("$CFG"))
+print(cfg["paths"]["pet_json_folder"])
+PY
+)
+    MODULE1_CSV=$(python - <<PY
+import yaml
+cfg = yaml.safe_load(open("$CFG"))
+print(cfg["paths"]["module1_tiles_csv"])
+PY
+)
+    DEVICE_CFG=$(python - <<PY
+import yaml
+cfg = yaml.safe_load(open("$CFG"))
+print(cfg["training"]["device"])
+PY
+)
+
+    echo "[RUN] Indexing ${METHOD_UPPER} fold ${FOLD}"
+    echo "      PET_DIR=${PET_DIR}"
+    echo "      MODULE1_CSV=${MODULE1_CSV}"
+    echo "      DEVICE=${DEVICE_CFG}"
+
+    python scripts/build_retrieval_index.py \
+      --data_mode json_embeddings \
+      --data_root ignored \
+      --pet_json_folder "$PET_DIR" \
+      --module1_tiles_csv "$MODULE1_CSV" \
+      --module1_score_threshold 0.0 \
+      --d_pet_in 512 \
+      --pet_only \
+      --ckpt "$RERUN_ROOT/fold_${FOLD}/${METHOD_UPPER}/student_pet_only.pt" \
+      --out_dir "$RERUN_ROOT/fold_${FOLD}/${METHOD_UPPER}/retrieval_index" \
+      --topk_hotspots 10 \
+      --device "$DEVICE_CFG" \
+      2>&1 | tee "$RERUN_ROOT/logs/index_${METHOD_LOWER}_fold_${FOLD}.log"
+
+    python scripts/baselines/export_internal_index.py \
+      --index_npz "$RERUN_ROOT/fold_${FOLD}/${METHOD_UPPER}/retrieval_index/index.npz" \
+      --key z_hot \
+      --out_npz "$RERUN_ROOT/fold_${FOLD}/embeddings/${METHOD_UPPER}_hotspot.npz"
+
+    python scripts/baselines/export_internal_index.py \
+      --index_npz "$RERUN_ROOT/fold_${FOLD}/${METHOD_UPPER}/retrieval_index/index.npz" \
+      --key z_global \
+      --out_npz "$RERUN_ROOT/fold_${FOLD}/embeddings/${METHOD_UPPER}_global.npz"
+  done
+done
+
+================================================================================
+SECTION 10. REQUIRE COMPLETE FOLD COVERAGE BEFORE BENCHMARKING
+================================================================================
+
+# For the locked experiment, every included B1/B2/B3 representation must cover
+# every fold's training-gallery and test-query patients. Do not use the
+# allow-common-subset option for this reproduction run.
+
+python - <<'PY'
+from pathlib import Path
+import os
+import numpy as np
+import pandas as pd
+
+root = Path(os.environ["RERUN_ROOT"])
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+methods = ["B1_hotspot", "B1_global", "B2_hotspot", "B2_global", "B3_hotspot", "B3_global"]
+
+rows = []
+for fold in range(1, 6):
+    train_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "train"), "patient_id"].astype(str))
+    test_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "test"), "patient_id"].astype(str))
+    for method in methods:
+        path = root / f"fold_{fold}" / "embeddings" / f"{method}.npz"
+        assert path.exists(), f"Missing embedding file: {path}"
+        obj = np.load(path, allow_pickle=True)
+        assert "pids" in obj.files and "embeddings" in obj.files, f"Invalid embedding interface: {path}"
+        ids = set(str(x) for x in obj["pids"].tolist())
+
+        missing_train = sorted(train_ids - ids)
+        missing_test = sorted(test_ids - ids)
+        status = "complete" if not missing_train and not missing_test else "incomplete"
+        rows.append({
+            "fold": fold,
+            "method": method,
+            "status": status,
+            "n_embeddings": len(ids),
+            "matched_train": len(train_ids & ids),
+            "required_train": len(train_ids),
+            "matched_test": len(test_ids & ids),
+            "required_test": len(test_ids),
+            "missing_train_ids": ";".join(missing_train),
+            "missing_test_ids": ";".join(missing_test),
+        })
+
+coverage = pd.DataFrame(rows)
+coverage.to_csv(root / "embedding_coverage_audit_before_benchmark.csv", index=False)
+print(coverage[[
+    "fold", "method", "status", "n_embeddings",
+    "matched_train", "required_train", "matched_test", "required_test"
+]].to_string(index=False))
+
+incomplete = coverage[coverage["status"] != "complete"]
+assert incomplete.empty, (
+    "Incomplete embedding coverage detected. Do not run the benchmark until the "
+    "configured input/checkpoint/export issue is corrected."
+)
+print("\n[OK] All B1/B2/B3 representations have complete locked-fold coverage.")
+print("[OK] Saved:", root / "embedding_coverage_audit_before_benchmark.csv")
+PY
+
+================================================================================
+SECTION 11. RUN THE LOCKED FIVE-FOLD B1/B2/B3 COMPARISON
+================================================================================
+
+# B3_hotspot remains the predeclared reference method, consistent with the
+# completed comparative analysis. All six B1/B2/B3 representations are
+# cohort-fitted, fold-specific outputs and must be declared in --fitted_methods.
+
+rm -rf "$RERUN_BENCHMARK_DIR"
+
+python scripts/benchmark_retrieval_cv.py \
+  --method "B3_hotspot=${RERUN_ROOT}/fold_{fold}/embeddings/B3_hotspot.npz" \
+  --method "B3_global=${RERUN_ROOT}/fold_{fold}/embeddings/B3_global.npz" \
+  --method "B2_hotspot=${RERUN_ROOT}/fold_{fold}/embeddings/B2_hotspot.npz" \
+  --method "B2_global=${RERUN_ROOT}/fold_{fold}/embeddings/B2_global.npz" \
+  --method "B1_hotspot=${RERUN_ROOT}/fold_{fold}/embeddings/B1_hotspot.npz" \
+  --method "B1_global=${RERUN_ROOT}/fold_{fold}/embeddings/B1_global.npz" \
+  --fitted_methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST_CSV" \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir "$RERUN_BENCHMARK_DIR" \
+  2>&1 | tee "$RERUN_ROOT/logs/benchmark_b1_b2_b3_cv5.log"
+
+# Expected benchmark outputs:
+ls -lh "$RERUN_BENCHMARK_DIR"
+
+# Expected files:
+#   cv_metrics_per_query.csv
+#   cv_metrics_summary.csv
+#   cv_pairwise_significance.csv
+#   subgroup_metrics_summary.csv
+#   subgroup_pairwise_significance.csv
+#   method_coverage_by_fold.csv
+#   label_query_eligibility_by_fold.csv
+#   cv_evaluation_protocol.json
+
+================================================================================
+SECTION 12. DISPLAY THE PRINCIPAL RESULTS
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import os
+import pandas as pd
+
+out = Path(os.environ["RERUN_BENCHMARK_DIR"])
+metrics = pd.read_csv(out / "cv_metrics_summary.csv")
+stats = pd.read_csv(out / "cv_pairwise_significance.csv")
+coverage = pd.read_csv(out / "method_coverage_by_fold.csv")
+
+primary = metrics[
+    (metrics["label_col"].isin(["Clinical_Stage", "Survival"])) &
+    (metrics["k"] == 5) &
+    (metrics["metric"].isin(["mAP", "nDCG", "MRR", "Precision", "Recall", "HitRate", "mMV"]))
+].copy()
+
+print("\n=== Primary metric summaries at k=5 ===")
+print(primary.to_string(index=False))
+
+print("\n=== Pairwise comparisons at k=5, B3_hotspot minus comparator ===")
+stats_k5 = stats[
+    (stats["label_col"].isin(["Clinical_Stage", "Survival"])) &
+    (stats["k"] == 5) &
+    (stats["metric"].isin(["mAP", "nDCG", "MRR", "Precision", "Recall", "HitRate", "mMV"]))
+].copy()
+print(stats_k5.to_string(index=False))
+
+print("\n=== Coverage summary ===")
+print(coverage.to_string(index=False))
+PY
+
+================================================================================
+SECTION 13. COMPARE RERUN METRICS WITH THE PREVIOUS VALID OUTPUTS, IF AVAILABLE
+================================================================================
+
+# This section is optional. It identifies which existing benchmark folder contains
+# the prior validated comparison and compares the new summary table to it.
+
+python - <<'PY'
+from pathlib import Path
+import os
+import pandas as pd
+import numpy as np
+
+new_dir = Path(os.environ["RERUN_BENCHMARK_DIR"])
+new_file = new_dir / "cv_metrics_summary.csv"
+assert new_file.exists(), f"Missing rerun summary: {new_file}"
+
+candidates = [
+    Path("results/cv5_benchmark_B1_B2_B3/cv_metrics_summary.csv"),
+    Path("results/cv5_benchmark/cv_metrics_summary.csv"),
+]
+old_file = next((p for p in candidates if p.exists()), None)
+if old_file is None:
+    print("[INFO] No previous benchmark summary found in standard paths; skipping numerical comparison.")
+    raise SystemExit(0)
+
+old = pd.read_csv(old_file)
+new = pd.read_csv(new_file)
+
+# Identify common key columns robustly.
+preferred_keys = ["method", "label_col", "metric", "k"]
+keys = [c for c in preferred_keys if c in old.columns and c in new.columns]
+assert len(keys) >= 3, f"Could not identify summary merge keys. old={old.columns.tolist()} new={new.columns.tolist()}"
+
+mean_candidates = ["mean", "metric_mean", "pooled_mean"]
+mean_col = next((c for c in mean_candidates if c in old.columns and c in new.columns), None)
+if mean_col is None:
+    numeric_common = [
+        c for c in old.columns if c in new.columns and c not in keys
+        and pd.api.types.is_numeric_dtype(old[c]) and pd.api.types.is_numeric_dtype(new[c])
+    ]
+    print("[INFO] Comparable numeric columns:", numeric_common)
+    print("[INFO] Inspect rerun outputs manually; no standard mean column found.")
+    raise SystemExit(0)
+
+merged = old[keys + [mean_col]].merge(
+    new[keys + [mean_col]], on=keys, how="inner", suffixes=("_old", "_rerun")
+)
+merged["abs_difference"] = (merged[f"{mean_col}_rerun"] - merged[f"{mean_col}_old"]).abs()
+
+print("[INFO] Previous summary:", old_file)
+print("[INFO] Rerun summary:", new_file)
+print("[INFO] Maximum absolute metric mean difference:", merged["abs_difference"].max())
+print("\nLargest differences:")
+print(merged.sort_values("abs_difference", ascending=False).head(20).to_string(index=False))
+
+out = new_dir / "comparison_against_previous_valid_summary.csv"
+merged.to_csv(out, index=False)
+print("\n[OK] Saved:", out)
+
+# Deterministic CPU execution is expected to produce identical or near-identical
+# metrics; small floating-point differences may occur on different BLAS/PyTorch
+# builds. Any substantial change requires review of configs, inputs and software.
+PY
+
+================================================================================
+SECTION 14. ARCHIVE THE COMPLETE RERUN OUTPUT AND PROVENANCE
+================================================================================
+
+mkdir -p "$RERUN_ARCHIVE_DIR/rerun_configs"
+mkdir -p "$RERUN_ARCHIVE_DIR/rerun_outputs"
+mkdir -p "$RERUN_ARCHIVE_DIR/rerun_benchmark"
+
+cp -r "$RERUN_CFG_DIR"/* "$RERUN_ARCHIVE_DIR/rerun_configs/"
+cp -r "$RERUN_ROOT"/* "$RERUN_ARCHIVE_DIR/rerun_outputs/"
+cp -r "$RERUN_BENCHMARK_DIR"/* "$RERUN_ARCHIVE_DIR/rerun_benchmark/"
+
+# Save environment/package details.
+conda list --explicit > "$RERUN_ARCHIVE_DIR/conda_environment_explicit.txt"
+python -m pip freeze > "$RERUN_ARCHIVE_DIR/pip_freeze.txt"
+python --version > "$RERUN_ARCHIVE_DIR/python_version.txt"
+
+# Create a compressed archive of configuration, audits, logs and result tables.
+# The archive includes model checkpoints; remove checkpoint folders first if you
+# need a small metadata-only package.
+tar -czf "${RERUN_NAME}.tar.gz" "$RERUN_ARCHIVE_DIR"
+sha256sum "${RERUN_NAME}.tar.gz" | tee "${RERUN_NAME}.tar.gz.sha256"
+
+echo "[OK] Reproduction archive created:"
+echo "     ${RERUN_NAME}.tar.gz"
+echo "     ${RERUN_NAME}.tar.gz.sha256"
+
+================================================================================
+SECTION 15. REPORTING BOUNDARY FOR THIS RE-RUN
+================================================================================
+
+# This re-run tests whether the existing B1/B2/B3 comparison is reproducible on
+# the locked 94-patient internal five-fold cohort.
+
+# It supports reporting:
+#   - retrieval metric estimates and uncertainty for B1/B2/B3;
+#   - B3 versus B1/B2 paired comparisons under the same locked folds;
+#   - B3 alignment leakage and pseudo-label coverage audits;
+#   - subgroup results as exploratory internal analyses.
+
+# It does NOT provide:
+#   - larger-cohort confirmatory significance validation;
+#   - B4a/B4b comparisons;
+#   - independent external cohort validation;
+#   - tumour-versus-normal attention localisation;
+#   - retrieval-faithfulness deletion results;
+#   - independent H&E phenotype-concordance results;
+#   - spatially validated or biopsy-validated hotspot claims.
+
+================================================================================
+END OF LOCKED B1/B2/B3 FIVE-FOLD REPRODUCTION RUNBOOK
+================================================================================

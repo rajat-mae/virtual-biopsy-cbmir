@@ -1,0 +1,249 @@
+================================================================================
+B1/B2/B3 HOTSPOT PHENOTYPE VISUALISATION ON PET JSON TILE GRID V0.7.7
+Corrected support definition: PET tile embedding coordinates in JSON
+B4 remains excluded
+================================================================================
+
+CORRECTION
+----------
+Do not use segmentation label 1 or a PET-threshold mask to define the displayed
+lesion support. The B1/B2/B3 PET-only students were inferred from lesion PET
+tile embeddings in JSON. Therefore, the qualitative figure must display the
+same PET tile coordinate grid used by those models.
+
+The corrected script:
+  - loads the lesion PET JSON file for each held-out patient;
+  - extracts the exact JSON tile coordinates [z,y,x];
+  - displays every PET JSON tile as the lesion tile grid;
+  - paints B1/B2/B3 saved hotspot phenotype labels only at exact matching JSON
+    tile coordinates;
+  - never rematches PET with H&E during plotting;
+  - never uses segmentation label 1 to define or clip the figure.
+
+An original PET volume is optional and is used only to colour the PET panel by
+mean intensity sampled at each JSON coordinate. It does not determine whether a
+tile belongs to the displayed lesion grid.
+
+================================================================================
+1. INSTALL THE REPLACEMENT SCRIPT
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pet_json_grid_hotspot_plot_fix_patch_v077.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. SET CURRENT COMPLETED CV3 STUDY PATHS
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export RESULTS_ROOT="results/$STUDY_TAG"
+export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+
+export HOTSPOT_LABELS_CSV="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export SOURCE_PET_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_pet_json_grid_hotspot_phenotypes"
+
+test -f "$HOTSPOT_LABELS_CSV" \
+  && echo "[OK] $HOTSPOT_LABELS_CSV" \
+  || { echo "[FAIL] First run the held-out hotspot-label export from v0.7.5."; exit 1; }
+
+================================================================================
+3. RESOLVE THE PET JSON INPUT FOLDER USED BY THE TRAINED MODELS
+================================================================================
+
+# Read the PET JSON folder and Module-1 table from the B3 fold-1 config.
+# All B1/B2/B3 methods must use the same lesion PET input coordinate grid for
+# a direct qualitative comparison.
+
+export PET_JSON_FOLDER="$(python - <<'PY'
+import os, yaml
+path = os.path.join(os.environ["CONFIG_ROOT"], "b3_fold_1.yaml")
+with open(path, "r") as handle:
+    cfg = yaml.safe_load(handle)
+print(cfg["paths"]["pet_json_folder"])
+PY
+)"
+
+export MODULE1_TILES_CSV="$(python - <<'PY'
+import os, yaml
+path = os.path.join(os.environ["CONFIG_ROOT"], "b3_fold_1.yaml")
+with open(path, "r") as handle:
+    cfg = yaml.safe_load(handle)
+print(cfg["paths"]["module1_tiles_csv"])
+PY
+)"
+
+echo "[INFO] PET JSON coordinate grid: $PET_JSON_FOLDER"
+echo "[INFO] Module-1 score table: $MODULE1_TILES_CSV"
+
+test -d "$PET_JSON_FOLDER" \
+  && echo "[OK] $PET_JSON_FOLDER" \
+  || { echo "[FAIL] PET JSON folder does not exist."; exit 1; }
+
+python - <<'PY'
+import os, yaml
+folders = {}
+for method in ["b1", "b2", "b3"]:
+    for fold in [1, 2, 3]:
+        path = os.path.join(os.environ["CONFIG_ROOT"], f"{method}_fold_{fold}.yaml")
+        with open(path, "r") as handle:
+            cfg = yaml.safe_load(handle)
+        folders[f"{method}_fold_{fold}"] = cfg["paths"]["pet_json_folder"]
+unique = sorted(set(folders.values()))
+print("[INFO] PET JSON folder(s) in saved B1/B2/B3 configs:")
+for value in unique:
+    print("  ", value)
+assert len(unique) == 1, (
+    "B1/B2/B3 do not use the same PET JSON folder. "
+    "Do not make a direct same-grid figure until coordinate-grid comparability is resolved."
+)
+print("[OK] All saved B1/B2/B3 fold configs use the same PET JSON coordinate folder.")
+PY
+
+================================================================================
+4. PRIMARY FIGURE: JSON TILE GRID COLOURED BY MEAN PET INTENSITY
+================================================================================
+
+# The tile support is defined solely from PET JSON coordinates.
+# The PET volume is sampled only to colour the left PET signal panel.
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --out_dir "$OUTPUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_mean \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+5. REVIEW COORDINATE MATCHING
+================================================================================
+
+# Every coloured hotspot in B1/B2/B3 should exist as an exact coordinate in
+# the lesion PET JSON grid. Any missing coordinate indicates that the wrong PET
+# JSON folder was supplied, or that inference used a differently prepared input.
+
+python - <<'PY'
+import os
+import pandas as pd
+
+path = os.path.join(os.environ["OUTPUT_DIR"], "hotspot_coordinate_match_to_pet_json_audit.csv")
+audit = pd.read_csv(path)
+summary = (
+    audit.groupby(["patient_id", "fold", "method"], as_index=False)
+    .agg(
+        n_saved_hotspots=("hotspot_rank", "count"),
+        n_matched_json_coordinates=("coordinate_in_pet_json", "sum"),
+    )
+)
+summary["all_hotspots_matched"] = summary["n_saved_hotspots"] == summary["n_matched_json_coordinates"]
+print(summary.to_string(index=False))
+summary.to_csv(
+    os.path.join(os.environ["OUTPUT_DIR"], "hotspot_coordinate_match_summary_by_method.csv"),
+    index=False,
+)
+assert summary["all_hotspots_matched"].all(), (
+    "Some saved hotspot coordinates are absent from the supplied PET JSON grid. "
+    "Do not interpret figures until this is resolved."
+)
+print("[OK] Every saved B1/B2/B3 hotspot coordinate is present in the PET JSON input grid.")
+PY
+
+================================================================================
+6. OPTIONAL FIGURE: USE MODULE-1 SCORE IN THE PET PANEL
+================================================================================
+
+# This avoids using the original PET volume entirely. The support remains the
+# PET JSON tile grid; the first panel is coloured by the saved Module-1 score.
+
+export SCORE_OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_pet_json_grid_module1_score"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --module1_tiles_csv "$MODULE1_TILES_CSV" \
+  --out_dir "$SCORE_OUTPUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source module1_score
+
+================================================================================
+7. SELECTED EXAMPLES ONLY
+================================================================================
+
+# Replace these IDs after visually auditing all held-out patients.
+export EXAMPLE_PATIENTS="SOG151,SOG184"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --out_dir "$OUTPUT_DIR/selected_examples" \
+  --patient_ids "$EXAMPLE_PATIENTS" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_mean \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+8. IF ORIGINAL PET VOLUME PATHS ARE DUPLICATED OR UNAVAILABLE
+================================================================================
+
+# Do not revert to segmentation. Use Module-1 score or occupancy on the PET
+# JSON grid instead:
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --out_dir "$OUTPUT_DIR/json_occupancy_only" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source occupancy
+
+================================================================================
+OUTPUTS
+================================================================================
+
+$OUTPUT_DIR/
+  <patient>_fold<fold>_B1_B2_B3_pet_json_grid_top10.png/.pdf
+  hotspot_coordinate_match_to_pet_json_audit.csv
+  hotspot_coordinate_match_summary_by_method.csv
+  hotspot_phenotype_composition_by_patient_method.csv
+  hotspot_phenotype_figure_audit.csv
+  pet_json_grid_hotspot_visualisation_protocol.json
+
+================================================================================
+FIGURE LEGEND
+================================================================================
+
+Comparative held-out PET hotspot phenotype maps for the B1, B2 and B3 PET-only
+student representations. The displayed lesion support was defined by the PET
+tile-coordinate grid contained in the lesion PET embedding JSON supplied to the
+trained models; no segmentation mask was used to define or clip the displayed
+region. The first panel shows mean PET intensity sampled at each PET JSON tile
+coordinate. The subsequent panels display the top-10 attention-ranked tiles for
+the same held-out patient, coloured according to the weak phenotype class saved
+during PET-only inference: tumour aggressiveness, tumour instability or tumour
+suppression. These maps visualise model evidence localisation and phenotype
+attribution and do not represent spatially registered PET-to-histopathology
+correspondence.
+
+================================================================================
+END OF PET JSON GRID VISUALISATION V0.7.7
+================================================================================

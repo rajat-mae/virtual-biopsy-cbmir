@@ -1,0 +1,70 @@
+B3i v1.3.4: ARI-stability K selection
+
+Install:
+  conda activate vb_b4
+  cd "$HOME/projects/vb_b4"
+  unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3i_ari_stability_selection_v134.zip -d "$HOME/projects/vb_b4"
+  python -m py_compile scripts/implicit_b3/train_b3i_implicit_cached_ari.py
+  python -m py_compile scripts/implicit_b3/run_b3i_pipeline_ari.py
+
+Smoke test:
+  export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+  export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+  export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+  export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+  python scripts/implicit_b3/run_b3i_pipeline_ari.py \
+    --study-tag "$STUDY_TAG" \
+    --source-manifest-csv "$SOURCE_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --hne-dir "$HNE_DIR" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --folds 1 \
+    --prototype-counts 2,3 \
+    --epochs 5 \
+    --fixed-shape 32,32,32 \
+    --batch-size 4 \
+    --base-channels 8 \
+    --selection-mode ari \
+    --stability-repeats 2 \
+    --ari-k-penalty 0.01 \
+    --device cuda \
+    --windows-drive-map D=/mnt/d
+
+Practical run:
+  python scripts/implicit_b3/run_b3i_pipeline_ari.py \
+    --study-tag "$STUDY_TAG" \
+    --source-manifest-csv "$SOURCE_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --hne-dir "$HNE_DIR" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --folds 1,2,3,4,5 \
+    --prototype-counts 2,3,4,5 \
+    --epochs 30 \
+    --fixed-shape 48,48,48 \
+    --batch-size 4 \
+    --base-channels 8 \
+    --selection-mode ari \
+    --stability-repeats 3 \
+    --ari-k-penalty 0.01 \
+    --min-active-prototype-fraction 0.50 \
+    --device cuda \
+    --windows-drive-map D=/mnt/d
+
+Hybrid option:
+  Add: --selection-mode hybrid --alignment-weight 0.10
+
+Outputs:
+  results/$STUDY_TAG/internal_cv_b3i_ari/fold_*/model_selection.csv
+  results/$STUDY_TAG/internal_cv_b3i_ari/fold_*/ari_stability_details.csv
+  results/$STUDY_TAG/internal_cv_b3i_ari/fold_*/embeddings/B3i_hotspot.npz
+  results/$STUDY_TAG/internal_cv_b3i_ari/fold_*/embeddings/B3i_global.npz
+
+Key columns in model_selection.csv:
+  mean_pairwise_ari
+  mean_active_prototype_fraction
+  mean_validation_alignment_loss
+  selection_score_higher_is_better
+  best_repeat

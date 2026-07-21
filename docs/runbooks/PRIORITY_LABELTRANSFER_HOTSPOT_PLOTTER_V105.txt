@@ -1,0 +1,230 @@
+================================================================================
+PATCH v1.0.5: PRIORITY LABEL-TRANSFER HOTSPOT PLOTTER
+================================================================================
+
+This fixes the "hotspot label transfer is incorrect" issue.
+
+WHAT WAS WRONG
+--------------
+The v1.0.4 plotter clipped coloured tiles to the PET mask, but it still drew
+top-k tiles sequentially. With overlapping tiles, lower-priority tiles could
+visually overwrite higher-priority hotspot labels. Also, the script auto-picked
+a label column, which can silently select the wrong label source if the CSV
+contains both clinical labels and tile phenotype labels.
+
+FIX
+---
+This patch transfers labels into a voxel-level priority volume first:
+
+  candidate voxels = PET_mask ∩ shifted_hotspot_tile
+  assignment rule  = smaller hotspot_rank wins
+
+Then it draws the final assigned label volume. This makes label transfer
+deterministic and prevents overlap artefacts.
+
+It also adds:
+  --label_col
+  --label_id_col
+
+so you can force the exact saved tile-label column.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_priority_labeltransfer_hotspot_plotter_v105.zip"
+
+cp scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+   scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py.before_v105 || true
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. FIRST: CHECK THE LABEL COLUMNS IN YOUR CSV
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+python - <<'PY'
+import os
+import pandas as pd
+
+csv = os.environ["HOTSPOT_LABELS_CSV"]
+df = pd.read_csv(csv)
+
+print("\nColumns:")
+print(df.columns.tolist())
+
+pid_col = "patient_id" if "patient_id" in df.columns else "pid"
+print("\nSOG030 rows by method and candidate label columns:")
+candidate_cols = [
+    "phenotype_label", "saved_phenotype_label", "hotspot_phenotype_label",
+    "inferred_label", "predicted_label", "tile_label",
+    "top_pet_tile_subtype", "pet_tile_subtype", "subtype_label",
+    "phenotype_id", "predicted_class", "class_id", "subtype_id",
+    "label"
+]
+for col in candidate_cols:
+    if col in df.columns:
+        print(f"\n--- {col} ---")
+        print(
+            df[df[pid_col].astype(str).eq("SOG030")]
+            .groupby(["method", col], dropna=False)
+            .size()
+            .reset_index(name="n")
+            .to_string(index=False)
+        )
+PY
+
+Choose the column that truly contains the saved tile-level PET-student phenotype.
+Do not use a clinical label column.
+
+================================================================================
+3. RUN PLOTTER WITH EXPLICIT LABEL COLUMN
+================================================================================
+
+Set LABEL_COL to the correct column from the diagnostic above.
+
+Examples:
+  export LABEL_COL="phenotype_label"
+  export LABEL_COL="top_pet_tile_subtype"
+  export LABEL_COL="inferred_label"
+
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_priority_labeltransfer"
+export LABEL_COL="phenotype_label"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --label_col "$LABEL_COL" \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+4. DEBUG SOG030 ONLY
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_debug" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --label_col "$LABEL_COL" \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+5. VERIFY LABEL TRANSFER
+================================================================================
+
+python - <<'PY'
+import os
+from pathlib import Path
+import json
+import pandas as pd
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+
+print("\nLabel source audit:")
+print((out / "label_source_audit.json").read_text())
+
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+coord = pd.read_csv(out / "legacy_native_hotspot_coordinate_overlap_audit.csv")
+comp = pd.read_csv(out / "legacy_native_hotspot_phenotype_composition.csv")
+pct = pd.read_csv(out / "panelc_subclass_percentages.csv")
+
+print("\nFigure audit:")
+print(fig[[
+    "patient_id",
+    "status",
+    "shift_zyx",
+    "label_col_used",
+    "n_topk_label_rows",
+    "n_assigned_pet_mask_voxels"
+]].head(20).to_string(index=False))
+
+print("\nPriority assignment audit:")
+print(coord[[
+    "patient_id",
+    "method",
+    "hotspot_rank",
+    "z_local",
+    "y_local",
+    "x_local",
+    "z_native",
+    "y_native",
+    "x_native",
+    "phenotype_label",
+    "candidate_pet_mask_voxels_inside_tile",
+    "assigned_voxels_after_priority"
+]].head(80).to_string(index=False))
+
+print("\nPhenotype composition:")
+print(comp.head(40).to_string(index=False))
+
+print("\nPanel percentages:")
+print(pct.head(40).to_string(index=False))
+
+assert (fig["status"] == "plotted").any()
+assert (fig["n_assigned_pet_mask_voxels"] > 0).any()
+
+print("\n[OK] Priority label-transfer plotter ran.")
+PY
+
+================================================================================
+6. IF LABELS STILL LOOK WRONG
+================================================================================
+
+Then the issue is not the plotting transfer anymore. It means the CSV itself
+contains incorrect saved labels for those hotspot coordinates.
+
+Check:
+  legacy_native_hotspot_coordinate_overlap_audit.csv
+
+Specifically inspect:
+  method
+  hotspot_rank
+  z_local/y_local/x_local
+  phenotype_label
+  label_col_used
+  candidate_pet_mask_voxels_inside_tile
+  assigned_voxels_after_priority
+
+If phenotype_label is already wrong there, fix the hotspot label export step,
+not the plotter.
+
+================================================================================
+END
+================================================================================

@@ -1,0 +1,265 @@
+================================================================================
+FRESH INCREASED COMMON COHORT + CV5 B1/B2/B3 TRAINING/VALIDATION
+Includes external-method comparison, ablations and optional H&E validation.
+Visualisation is internal B1/B2/B3 only, top-30.
+Patch version: v0.8.6
+================================================================================
+
+0. IMPORTANT
+------------
+Run this after installing the previous v0.8.4 patch, because that patch provides:
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+This v0.8.6 patch adds:
+  scripts/data/prepare_fresh_common_cohort_from_tile_jsons.py
+  scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py
+
+================================================================================
+1. INSTALL PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_fresh_common_cv5_full_eval_top30_patch_v086.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/data/prepare_fresh_common_cohort_from_tile_jsons.py \
+  scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py
+
+python -m py_compile \
+  scripts/data/prepare_fresh_common_cohort_from_tile_jsons.py \
+  scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. PREPARE FRESH COMMON LABELS FROM INCREASED data/tile_embeddings_json
+================================================================================
+
+export STUDY_TAG="pre_b4_increased_common_cv5_seed2"
+
+# Use the full clinical labels, not the older reduced common file.
+export SOURCE_CLINICAL_CSV="data/clinical_labels.csv"
+
+# Use the broadest Module-1 PET tile table available in your current repo.
+# Replace this if you have a larger/preferred module1 tile table.
+export SOURCE_MODULE1_CSV="data/module1_tiles_common.csv"
+
+export SOURCE_PET_JSON_FOLDER="data/tile_embeddings_json/PET"
+export SOURCE_HNE_JSON_FOLDER="data/tile_embeddings_json/hne"
+export PET_IMAGE_DIR="data/PET_image_mask"
+
+export COMMON_DIR="data/common_cohorts/$STUDY_TAG"
+
+rm -rf "$COMMON_DIR"
+mkdir -p "$COMMON_DIR"
+
+python scripts/data/prepare_fresh_common_cohort_from_tile_jsons.py \
+  --clinical_csv "$SOURCE_CLINICAL_CSV" \
+  --module1_tiles_csv "$SOURCE_MODULE1_CSV" \
+  --pet_json_folder "$SOURCE_PET_JSON_FOLDER" \
+  --hne_json_folder "$SOURCE_HNE_JSON_FOLDER" \
+  --out_dir "$COMMON_DIR" \
+  --patient_col patient_id \
+  --stage_col Clinical_Stage \
+  --min_folds 5 \
+  --link_mode copy
+
+================================================================================
+3. INSPECT COMMON COHORT BEFORE TRAINING
+================================================================================
+
+python - <<'PY'
+import os, json
+from pathlib import Path
+import pandas as pd
+
+common = Path(os.environ["COMMON_DIR"])
+summary = json.loads((common / "common_cohort_summary.json").read_text())
+print(json.dumps(summary, indent=2))
+
+clinical = pd.read_csv(common / "clinical_labels_common.csv")
+module1 = pd.read_csv(common / "module1_tiles_common.csv")
+stages = pd.read_csv(common / "clinical_stage_counts_common.csv")
+audit = pd.read_csv(common / "common_cohort_audit.csv")
+
+print("\n[INFO] Stage counts:")
+print(stages.to_string(index=False))
+print("\n[INFO] Retained clinical patients:", clinical["patient_id"].nunique())
+print("[INFO] Retained module1 patients:", module1["patient_id"].nunique())
+print("[INFO] Retained module1 rows:", len(module1))
+
+excluded = audit[audit["retained_pre_stage_filter"] != True]
+print("\n[INFO] Exclusion summary:")
+print("No pre-stage exclusions." if excluded.empty else excluded["exclusion_reason"].value_counts().to_string())
+
+assert clinical["patient_id"].nunique() == module1["patient_id"].nunique()
+assert (stages["n"] >= 5).all()
+print("\n[OK] Fresh common cohort is ready.")
+PY
+
+================================================================================
+4. RUN TRAINING + INTERNAL ABLATIONS + EXTERNAL COMPARISON + INTERNAL VISUALISATION
+================================================================================
+
+export CLINICAL_CSV="$COMMON_DIR/clinical_labels_common.csv"
+export MODULE1_CSV="$COMMON_DIR/module1_tiles_common.csv"
+export PET_JSON_FOLDER="$COMMON_DIR/tile_embeddings_json/PET"
+export HNE_JSON_FOLDER="$COMMON_DIR/tile_embeddings_json/hne"
+
+# Optional external comparators:
+# You can pass any number of --external-method entries:
+#   --external-method 'PET_Original_FirstOrder_Shape=results/external/PET_Original_FirstOrder_Shape.npz'
+#   --external-method 'MyFoldMethod=results/external/fold_{fold}/MyMethod.npz'
+#
+# External methods are included in benchmark tables only.
+# They are NOT plotted in PET visualisations.
+
+python scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --b1-config configs/distillation_b1.yaml \
+  --b2-config configs/distillation_b2.yaml \
+  --b3-config configs/distillation_b3_aligned.yaml \
+  --seed 2 \
+  --n-splits 5 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --epochs 1000 \
+  --device cpu \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --external-method 'PET_Original_FirstOrder_Shape=results/external/PET_Original_FirstOrder_Shape.npz' \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+5. OPTIONAL: INCLUDE PET-MIP FROZEN BACKBONE EXTERNAL BASELINES
+================================================================================
+
+export PET_BASELINE_MANIFEST="data/pet_manifest.csv"
+
+python scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  --study-tag "${STUDY_TAG}_with_pet_mip" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --pet-baseline-manifest "$PET_BASELINE_MANIFEST" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+6. OPTIONAL: ENABLE H&E/HOTSPOT VALIDATION
+================================================================================
+
+# Use broad PET candidate JSONs and prepared tumour/normal tile-region/H&E
+# phenotype validation inputs. This validation uses internal methods B1/B2/B3.
+
+export BROAD_PET_JSON_FOLDER="data/tile_embeddings_json/PET_oesophagus_all"
+export TILE_REGION_CSV="data/hotspot_validation/tile_region_assignments.csv"
+export HNE_PHENOTYPES_CSV="data/hotspot_validation/hne_validation_phenotypes.csv"
+
+python scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  --study-tag "${STUDY_TAG}_hne_validation" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --run-hne-validation \
+  --hotspot-pet-json-folder "$BROAD_PET_JSON_FOLDER" \
+  --tile-region-csv "$TILE_REGION_CSV" \
+  --hne-phenotypes-csv "$HNE_PHENOTYPES_CSV" \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+7. RESUME VALIDATION/FIGURES ONLY
+================================================================================
+
+python scripts/pipeline/run_b1_b2_b3_cv5_full_eval_top30.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --skip-training
+
+================================================================================
+OUTPUTS
+================================================================================
+
+Common cohort:
+  data/common_cohorts/pre_b4_increased_common_cv5_seed2/
+    clinical_labels_common.csv
+    module1_tiles_common.csv
+    clinical_stage_counts_common.csv
+    common_cohort_audit.csv
+    tile_embeddings_json/PET/
+    tile_embeddings_json/hne/
+
+Training/validation:
+  results/pre_b4_increased_common_cv5_seed2/
+    internal_cv/
+    benchmark/
+    hne_hotspot_validation/              # only if enabled
+    visualisations/B1_B2_B3_internal_native_pet_top30/  # B1/B2/B3 only
+
+Benchmark includes:
+  B1/B2/B3 hotspot/global ablations
+  optional external methods
+  optional PET-MIP baselines
+
+Visualisations include only:
+  B1, B2, B3 internal methods
+
+================================================================================
+END
+================================================================================

@@ -1,0 +1,178 @@
+================================================================================
+INTERNAL + EXTERNAL PER-FOLD PERFORMANCE VISUALISATION V0.7.3
+Active proposed model family: B1/B2/B3 only; B4 remains excluded
+Repository: ~/projects/vb_b4
+================================================================================
+
+PURPOSE
+-------
+This patch adds per-fold plots comparing B1/B2/B3 internal representations with
+PET-adapted external comparator methods already evaluated by the benchmark
+pipeline. External methods are shown as reviewer-requested comparators and are
+not part of the proposed model family.
+
+================================================================================
+1. INSTALL THE CUMULATIVE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_internal_external_per_fold_visualisation_patch_v073.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  scripts/visualisation/plot_internal_external_per_fold_performance.py \
+  scripts/maintenance/drop_b4_experimental_branch.py
+
+python -m py_compile \
+  scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  scripts/visualisation/plot_internal_external_per_fold_performance.py \
+  scripts/maintenance/drop_b4_experimental_branch.py
+
+================================================================================
+2. OPTIONAL: ARCHIVE AND REMOVE B4 FILES STILL INSTALLED LOCALLY
+================================================================================
+
+# Preview only:
+python scripts/maintenance/drop_b4_experimental_branch.py \
+  --repo_root "$HOME/projects/vb_b4"
+
+# Apply only if B4 files are still present and you wish to archive/remove them:
+# export B4_ARCHIVE_DIR="$HOME/projects/vb_b4/archive/dropped_b4_experimental_branch_$(date +%Y%m%d_%H%M%S)"
+# python scripts/maintenance/drop_b4_experimental_branch.py \
+#   --repo_root "$HOME/projects/vb_b4" \
+#   --archive_dir "$B4_ARCHIVE_DIR" \
+#   --apply
+
+================================================================================
+3. PLOT THE COMPLETED CURRENT CV3 STUDY
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export INTERNAL_FIGURE_DIR="results/$STUDY_TAG/figures/b1_b2_b3_per_fold"
+export EXTERNAL_FIGURE_DIR="results/$STUDY_TAG/figures/internal_external_per_fold"
+
+test -f "$BENCHMARK_DIR/fold_metrics_summary.csv" \
+  && echo "[OK] $BENCHMARK_DIR/fold_metrics_summary.csv" \
+  || { echo "[FAIL] Per-fold benchmark table is missing."; exit 1; }
+
+# Internal mechanistic analysis: B1/B2/B3 only.
+python scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$INTERNAL_FIGURE_DIR" \
+  --methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+# Reviewer-facing internal + external comparator stability analysis.
+python scripts/visualisation/plot_internal_external_per_fold_performance.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$EXTERNAL_FIGURE_DIR" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+================================================================================
+4. OUTPUTS
+================================================================================
+
+The new internal/external figure folder contains:
+
+results/$STUDY_TAG/figures/internal_external_per_fold/
+  01_two_panel_trends/
+      trend_<label>_<metric>.png/.pdf
+      Left panel: all internal B1/B2/B3 methods.
+      Right panel: B3 hotspot and available external comparators.
+
+  02_combined_heatmaps/
+      heatmap_<label>_<metric>.png/.pdf
+      Internal and external mean metric values in each fold.
+
+  03_stability_boxplots/
+      stability_<label>_<metric>.png/.pdf
+      Descriptive fold-to-fold variation; not an inferential test.
+
+  04_delta_heatmaps/
+      delta_heatmap_<label>_<metric>.png/.pdf
+      B3 hotspot minus each comparator in each fold.
+
+  05_delta_trends/
+      delta_trend_<label>_<metric>.png/.pdf
+      Directional consistency of B3 hotspot differences.
+
+Tables and audit files:
+  internal_external_fold_metrics_used.csv
+  internal_external_fold_coverage_audit.csv
+  internal_external_per_fold_deltas_against_B3_hotspot.csv
+  internal_external_between_fold_stability_summary.csv
+  internal_external_per_fold_figure_manifest.csv
+  internal_external_per_fold_plotting_protocol.json
+
+================================================================================
+5. REVIEW COVERAGE BEFORE INTERPRETATION
+================================================================================
+
+column -s, -t < "$EXTERNAL_FIGURE_DIR/internal_external_fold_coverage_audit.csv" | less -S
+
+column -s, -t < "$EXTERNAL_FIGURE_DIR/internal_external_between_fold_stability_summary.csv" | less -S
+
+column -s, -t < "$EXTERNAL_FIGURE_DIR/internal_external_per_fold_deltas_against_B3_hotspot.csv" | less -S
+
+find "$EXTERNAL_FIGURE_DIR" -type f \( -name "*.png" -o -name "*.pdf" \) | sort
+
+================================================================================
+6. RUN AFTER THE INCREASED-COHORT ANALYSIS COMPLETES
+================================================================================
+
+# Use only a study tag that has completed benchmark outputs.
+# Preferred CV5:
+# export STUDY_TAG="pre_b4_increased_cohort_cv5_seed0"
+# Documented fallback:
+# export STUDY_TAG="pre_b4_increased_cohort_cv3_seed0"
+
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export EXTERNAL_FIGURE_DIR="results/$STUDY_TAG/figures/internal_external_per_fold"
+
+python scripts/visualisation/plot_internal_external_per_fold_performance.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$EXTERNAL_FIGURE_DIR" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+================================================================================
+7. ARCHIVE THE FIGURES
+================================================================================
+
+tar -czf "${STUDY_TAG}_internal_external_per_fold_figures.tar.gz" \
+  -C "results/$STUDY_TAG/figures" \
+  "internal_external_per_fold"
+
+sha256sum "${STUDY_TAG}_internal_external_per_fold_figures.tar.gz" \
+  > "${STUDY_TAG}_internal_external_per_fold_figures.tar.gz.sha256"
+
+================================================================================
+REPORTING LANGUAGE
+================================================================================
+
+"Fold-specific performance visualisation included all B1/B2/B3 internal
+representations and the available PET-adapted external comparators evaluated on
+identical held-out query sets in each outer fold. Internal variants and external
+comparators were shown in separate trend panels using a shared performance axis,
+while combined heatmaps and B3-hotspot delta plots summarised fold-wise relative
+behaviour. These analyses were interpreted descriptively; formal statistical
+conclusions were based on paired held-out query comparisons with bootstrap
+confidence intervals and false-discovery-rate correction."
+
+================================================================================
+END OF INTERNAL + EXTERNAL PER-FOLD VISUALISATION V0.7.3
+================================================================================

@@ -1,0 +1,151 @@
+================================================================================
+PATCH v1.0.0: VOXEL-FAITHFUL HOTSPOT PLOTTER USING PREVIOUS WORKING LOGIC
+================================================================================
+
+This patch replaces the broken/incorrect plotter with a version that follows the
+logic of your pasted working code.
+
+KEY CHANGES
+-----------
+1. Uses ax.voxels, not bar3d.
+2. Treats tile coordinates as z,y,x.
+3. Treats NIfTI array as z,y,x for this plotter, matching the pasted code.
+4. Builds lesion mask as:
+      PET > lesion_threshold * max(PET)
+   by default.
+5. Paints label volumes first, then displays:
+      np.transpose(mask, (2,1,0))
+   and
+      np.transpose(facecolors, (2,1,0,3))
+6. Restricts painted phenotype tiles to the PET lesion mask.
+7. Synchronises all panel limits to the PET lesion bounding box.
+8. Saves subclass percentage CSV similar to your earlier code.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_voxel_faithful_hotspot_plotter_v100.zip"
+
+cp scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+   scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py.before_v100 || true
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RERUN PLOTTER
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_voxel_logic"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --lesion_filter_mode any \
+  --min_frac 0.10 \
+  --volume_axis_order zyx \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+3. DEBUG A SINGLE PATIENT
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG069_debug" \
+  --patient_ids SOG069 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --lesion_filter_mode any \
+  --min_frac 0.10 \
+  --volume_axis_order zyx \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+4. OPTIONAL: TOP-3 BANDED TILE LABELS
+================================================================================
+
+If your hotspot label CSV contains columns such as:
+  p_suppression, p_instability, p_aggressiveness
+
+then use:
+
+  --label_bands_top_k 3
+
+This paints each tile in up to three X-bands, matching the earlier Panel-C
+top-K banding logic.
+
+================================================================================
+5. VERIFY
+================================================================================
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+coord = pd.read_csv(out / "legacy_native_hotspot_coordinate_overlap_audit.csv")
+comp = pd.read_csv(out / "legacy_native_hotspot_phenotype_composition.csv")
+pct = pd.read_csv(out / "panelc_subclass_percentages.csv")
+
+print("\nFigure audit:")
+print(fig[["patient_id", "status", "n_pet_lesion_voxels", "n_topk_label_rows", "n_painted_voxels_total_across_methods"]].head(20).to_string(index=False))
+
+print("\nPainted coordinate rows:")
+print(coord[["patient_id", "method", "hotspot_rank", "z", "y", "x", "painted_voxels", "painted_any"]].head(20).to_string(index=False))
+
+print("\nPhenotype composition:")
+print(comp.head(20).to_string(index=False))
+
+print("\nSubclass percentages:")
+print(pct.head(20).to_string(index=False))
+
+assert (fig["status"] == "plotted").any()
+assert (fig["n_painted_voxels_total_across_methods"] > 0).any()
+
+print("\n[OK] Voxel-faithful plotter ran and painted lesion-restricted hotspot labels.")
+PY
+
+================================================================================
+NOTES
+================================================================================
+
+If the method panels are empty after this patch, that is now an informative
+result: the saved hotspot z,y,x coordinates do not intersect the PET lesion mask
+under the same logic as your original working code. Review:
+  legacy_native_hotspot_coordinate_overlap_audit.csv
+and check painted_voxels / painted_any.
+
+================================================================================
+END
+================================================================================

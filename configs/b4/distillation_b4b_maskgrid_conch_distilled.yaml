@@ -1,0 +1,31 @@
+# B4b: compact PET-only student distilled from mask-grid B4a.
+# Run only if compact PET JSON embeddings have been generated at the exact B4 mask-grid coordinates.
+experiment_name: b4b_maskgrid_distilled_from_b4a
+paths:
+  b4a_checkpoint: results/REPLACE_TAG/fold_1/B4a/b4a_pet_conch_adapter.pt
+  pet_conch_json_folder: data/b4/REPLACE_TAG/tile_embeddings_json/PET_CONCH
+  student_pet_json_folder: data/b4/REPLACE_TAG/tile_embeddings_json/PET_COMPACT_MASKGRID
+  split_manifest: data/splits/REPLACE_PREB4/fold_1.csv
+  out_dir: results/REPLACE_TAG/fold_1/B4b
+model:
+  d_pet_in: 512
+  d_model: 32
+  k_pet: 4
+  n_heads: 2
+  n_layers: 1
+  d_ff: 128
+training:
+  device: cpu
+  seed: 0
+  epochs: 1000
+  lr: 0.003
+  weight_decay: 0.01
+loss_weights:
+  heat: 1.0
+  hotspot_embedding: 1.0
+  global_embedding: 0.25
+preprocessing:
+  student_coordinate_grid: must_exactly_match_B4_mask_aligned_PET_CONCH_grid
+claims:
+  spatial_pet_hne_correspondence: false
+  status: optional_deployment_comparator

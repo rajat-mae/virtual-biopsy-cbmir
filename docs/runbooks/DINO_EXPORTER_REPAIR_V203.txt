@@ -1,0 +1,65 @@
+# DINOv2 exporter v2.0.3 repair
+
+This is a verified complete copy of `scripts/dinov2_rad/export_dinov2_pet_feature_cache.py`.
+
+Use it when the local script shows:
+
+```text
+SyntaxError: unexpected EOF while parsing
+```
+
+That error usually means the file was truncated during unzip/copy, often because the disk was full.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+df -h "$HOME" /mnt/d /tmp
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_dinov2_exporter_repair_v203.zip   -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/dinov2_rad/export_dinov2_pet_feature_cache.py
+tail -n 8 scripts/dinov2_rad/export_dinov2_pet_feature_cache.py
+```
+
+The tail should end with:
+
+```python
+if __name__ == "__main__":
+    main()
+```
+
+## Resume export to /mnt/d
+
+```bash
+conda activate dinov2_rad
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+
+python scripts/dinov2_rad/export_dinov2_pet_feature_cache.py \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --out-dir "/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache" \
+  --checkpoint-pt "$DINO_CKPT" \
+  --dinov2-repo-dir "$DINO_REPO" \
+  --backbone-name dinov2_vitb14_reg \
+  --base-resize 336 \
+  --backbone-native-img-size auto \
+  --bag-size 8 \
+  --eval-chunk-size 4 \
+  --clip-percentiles 1,99 \
+  --min-nonzero-pixels-per-slice 16 \
+  --bbox-margin 4 \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --device cuda \
+  --use-amp \
+  --feature-dtype float16 \
+  --skip-existing \
+  --manifest-every 5
+```

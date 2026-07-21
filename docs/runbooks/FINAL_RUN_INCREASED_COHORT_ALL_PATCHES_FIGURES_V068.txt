@@ -1,0 +1,549 @@
+================================================================================
+FINAL RE-RUN COMMANDS: INCREASED COHORT, ALL CURRENT PATCHES, SAVED FIGURES
+Cumulative patch version: v0.6.8
+Project: Virtual-biopsy CBMIR pre-B4 evaluation
+Repository location: ~/projects/vb_b4
+================================================================================
+
+PURPOSE
+-------
+This runbook performs a clean evaluation on the INCREASED cohort using the
+current patched repository:
+
+  - complete-case cohort harmonisation;
+  - tumour/normal PET overlap handling: keep lesion, drop shared normal;
+  - source-provenance ROI-stratified hotspot validation;
+  - patient-level CV training of B1/B2/B3;
+  - B3 train-fold alignment leakage audit and pseudo-label coverage audit;
+  - PET-adapted external comparisons:
+        PET_Original_FirstOrder_Shape
+        MahbodStyle_ResNet50_PET_MIP
+        MahbodStyle_DenseNet121_PET_MIP
+  - uncertainty estimates, paired statistics and subgroup analysis;
+  - hotspot faithfulness, ROI attention-enrichment and H&E-concordance outputs;
+  - qualitative B3 overlays with duplicate source-manifest IDs skipped/logged;
+  - final post-hoc publication figure suite from saved result tables;
+  - refreshed results metadata archive containing the figures.
+
+PRIMARY CV DESIGN FOR THE INCREASED COHORT
+------------------------------------------
+The reviewer requested an expanded cohort and/or five-fold cross-validation.
+For the expanded cohort, first attempt a NEW five-fold experiment:
+
+    N_SPLITS=5
+
+Clinical_Stage is already stored as the grouped endpoint (I/II, III and IV);
+therefore do NOT apply an additional stage-grouping transform.
+
+The runner will stop before training if any final complete-case, ROI-eligible
+Clinical_Stage group contains fewer than five patients. Only if that feasibility
+check fails, use the documented CV3 fallback in Section 10. Do not combine CV3
+and CV5 output tables as though they were one evaluation.
+
+IMPORTANT:
+  - Use a NEW study tag; do not overwrite the completed earlier CV3 study.
+  - All methods and validations use the same final included patient cohort.
+  - Source-provenance ROI validation is an ROI-stratified attention-enrichment
+    analysis, not independent full-volume spatial localisation.
+
+================================================================================
+SECTION 1. DOWNLOAD AND INSTALL THE SINGLE CUMULATIVE PATCH
+================================================================================
+
+# Download this file from ChatGPT and place it in Windows Downloads:
+#   vb_b4_increased_cohort_all_patches_and_figures_v068.zip
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_increased_cohort_all_patches_and_figures_v068.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  scripts/visualisation/plot_saved_pre_b4_results.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  scripts/validation/plot_hotspots_with_multilabel_segmentation.py \
+  scripts/visualisation/plot_saved_pre_b4_results.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/run_pre_b4_main.py --help \
+  | grep -E 'overlap-conflict-policy|roi-assignment-mode|exclude-roi-ineligible|radiomics-feature-protocol|overlay-duplicate|resume-from'
+
+python scripts/visualisation/plot_saved_pre_b4_results.py --help | sed -n '1,120p'
+
+================================================================================
+SECTION 2. DEFINE THE INCREASED-COHORT INPUT PATHS ONCE
+================================================================================
+
+# ---------------------------------------------------------------------------
+# EDIT ONLY THIS BLOCK IF YOUR INCREASED COHORT IS STORED ELSEWHERE.
+# Recommended: keep new cohort inputs in a new folder and preserve old inputs.
+# ---------------------------------------------------------------------------
+
+export PROJECT="$HOME/projects/vb_b4"
+cd "$PROJECT"
+
+export INC_ROOT="data/increased_cohort"
+
+export SOURCE_MANIFEST="$INC_ROOT/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CLINICAL_CSV="$INC_ROOT/clinical_labels.csv"
+export MODULE1_CSV="$INC_ROOT/module1_tiles_common.csv"
+export PET_RETRIEVAL_DIR="$INC_ROOT/tile_embeddings_json/PET"
+export PET_NORMAL_DIR="$INC_ROOT/tile_embeddings_json/PET_normal"
+export HNE_DIR="$INC_ROOT/tile_embeddings_json/hne"
+export HNE_PHENOTYPES="$INC_ROOT/hotspot_validation/hne_validation_phenotypes.csv"
+
+# If you have appended the increased-cohort inputs directly into the previous
+# source folders instead, replace the variables above with:
+#
+# export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+# export CLINICAL_CSV="data/clinical_labels.csv"
+# export MODULE1_CSV="data/module1_tiles_common.csv"
+# export PET_RETRIEVAL_DIR="data/tile_embeddings_json/PET"
+# export PET_NORMAL_DIR="data/tile_embeddings_json/PET_normal"
+# export HNE_DIR="data/tile_embeddings_json/hne"
+# export HNE_PHENOTYPES="data/hotspot_validation/hne_validation_phenotypes.csv"
+
+export HNE_COLS="tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction"
+export WINDOWS_DRIVE_MAP="D=/mnt/d"
+export DEVICE="cpu"                     # change to cuda only if verified locally
+export SEED="0"
+
+# PRIMARY reviewer-facing experiment: attempt CV5 in the increased cohort.
+export N_SPLITS="5"
+export STUDY_TAG="pre_b4_increased_cohort_cv${N_SPLITS}_seed${SEED}"
+export SMOKE_TAG="${STUDY_TAG}_smoke"
+
+echo "[INFO] Study tag: $STUDY_TAG"
+echo "[INFO] Source manifest: $SOURCE_MANIFEST"
+echo "[INFO] Clinical labels: $CLINICAL_CSV"
+
+================================================================================
+SECTION 3. REQUIRED INCREASED-COHORT INPUT FORMAT
+================================================================================
+
+# Required inputs:
+#
+# SOURCE_MANIFEST:
+#   patient_id, pet_path, mask_path
+#   PET/mask paths may point outside the repo.
+#   Segmentation convention: label 1 = lesion/tumour; label 2 = normal oesophagus.
+#
+# CLINICAL_CSV:
+#   patient_id, Clinical_Stage, Survival, Sex, Treatment_Group
+#   Clinical_Stage must already use the grouped categories: I/II, III, IV.
+#
+# MODULE1_CSV:
+#   patient_id, z, y, x, score
+#
+# PET_RETRIEVAL_DIR:
+#   lesion-scope PET tile embedding JSON files, e.g.
+#   <patient_id>_tile_embeddings.json
+#
+# PET_NORMAL_DIR:
+#   normal-oesophagus PET tile embedding JSON files in the same convention.
+#
+# HNE_DIR:
+#   H&E tile embedding JSON files with valid phenotype/subtype labels.
+#
+# HNE_PHENOTYPES:
+#   patient_id plus the columns in $HNE_COLS, used only for independent
+#   held-out H&E concordance validation.
+#
+# A patient is retained for the final shared analysis only when all required
+# input branches are present and ROI-source validation eligibility is satisfied.
+# Exclusions are logged before cross-validation splitting.
+
+for ITEM in \
+  "$SOURCE_MANIFEST" "$CLINICAL_CSV" "$MODULE1_CSV" "$HNE_PHENOTYPES"
+do
+  test -f "$ITEM" && echo "[OK] file: $ITEM" || { echo "[MISSING] $ITEM"; exit 1; }
+done
+
+for ITEM in "$PET_RETRIEVAL_DIR" "$PET_NORMAL_DIR" "$HNE_DIR"
+do
+  test -d "$ITEM" && echo "[OK] directory: $ITEM" || { echo "[MISSING] $ITEM"; exit 1; }
+done
+
+python - <<'PY'
+import os
+import pandas as pd
+from pathlib import Path
+
+clinical = pd.read_csv(os.environ["CLINICAL_CSV"], encoding_errors="replace")
+required = {"patient_id", "Clinical_Stage", "Survival", "Sex", "Treatment_Group"}
+missing = required - set(clinical.columns)
+assert not missing, f"Clinical CSV missing: {sorted(missing)}"
+print("\n[INFO] Clinical source patients:", clinical["patient_id"].astype(str).nunique())
+print("[INFO] Source Clinical_Stage counts:")
+print(clinical["Clinical_Stage"].value_counts(dropna=False).to_string())
+
+manifest = pd.read_csv(os.environ["SOURCE_MANIFEST"], encoding_errors="replace")
+assert {"patient_id", "pet_path", "mask_path"}.issubset(manifest.columns)
+print("\n[INFO] Source manifest unique patient IDs:", manifest["patient_id"].astype(str).nunique())
+dup = manifest[manifest.duplicated("patient_id", keep=False)]
+print("[INFO] Duplicate source-manifest ID rows:", len(dup))
+if len(dup):
+    print("[NOTE] Duplicate IDs will be skipped and logged only for qualitative overlays.")
+PY
+
+================================================================================
+SECTION 4. CONFIRM PYRADIOMICS ENVIRONMENT FOR THE RESTRICTED COMPARATOR
+================================================================================
+
+# The current classical baseline is explicitly restricted to:
+#   Original PET + first-order features + shape features only.
+# GLCM/GLRLM/GLSZM/GLDM/NGTDM and filtered images are excluded.
+
+if "$HOME/anaconda3/envs/vb_radiomics/bin/python" -c "import radiomics; print('[OK] PyRadiomics available')" 2>/dev/null; then
+  echo "[OK] Existing vb_radiomics environment is ready."
+else
+  conda create -n vb_radiomics python=3.10 pip -y
+  conda activate vb_radiomics
+  python -m pip install --upgrade pip setuptools wheel
+  python -m pip install \
+    'numpy==1.26.4' \
+    'pandas>=2.0,<3' \
+    'scipy>=1.10,<2' \
+    'PyYAML>=6.0' \
+    'SimpleITK>=2.3'
+  python -m pip install --no-build-isolation 'pyradiomics==3.0.1'
+  python -c "import radiomics; print('[OK] PyRadiomics:', radiomics.__version__)"
+  conda deactivate
+  conda activate vb_b4
+  cd "$PROJECT"
+fi
+
+export RADIOMICS_PYTHON="$HOME/anaconda3/envs/vb_radiomics/bin/python"
+
+================================================================================
+SECTION 5. CREATE A COMMON ARGUMENT ARRAY USED BY ALL RUN COMMANDS
+================================================================================
+
+COMMON_ARGS=(
+  --source-manifest-csv "$SOURCE_MANIFEST"
+  --clinical-csv "$CLINICAL_CSV"
+  --module1-csv "$MODULE1_CSV"
+  --pet-retrieval-dir "$PET_RETRIEVAL_DIR"
+  --pet-normal-dir "$PET_NORMAL_DIR"
+  --hne-dir "$HNE_DIR"
+  --hne-phenotypes-csv "$HNE_PHENOTYPES"
+  --hne-continuous-cols "$HNE_COLS"
+  --tumour-label 1
+  --normal-label 2
+  --windows-drive-map "$WINDOWS_DRIVE_MAP"
+  --overlap-conflict-policy keep_lesion_drop_normal
+  --overlap-conflict-tolerance 1e-4
+  --roi-assignment-mode source_provenance
+  --min-region-tiles 2
+  --exclude-roi-ineligible-before-split
+  --radiomics-feature-protocol original_firstorder_shape
+  --device "$DEVICE"
+  --n-splits "$N_SPLITS"
+  --stratify-cols Clinical_Stage
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group
+  --label-cols Clinical_Stage,Survival
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group
+  --seed "$SEED"
+)
+
+================================================================================
+SECTION 6. RUN THE CV5 FEASIBILITY/SMOKE TEST FOR THE INCREASED COHORT
+================================================================================
+
+# This creates a temporary smoke cohort and checks complete-case + ROI-eligible
+# stage counts before attempting fold-1 one-epoch B1/B2/B3 training.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$SMOKE_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+echo ""
+echo "[INFO] Smoke cohort summary:"
+cat "data/$SMOKE_TAG/complete_case_cohort_summary.json"
+
+echo ""
+echo "[INFO] Stage counts after complete-case and ROI eligibility filtering:"
+cat "data/$SMOKE_TAG/stratification_counts_after_roi_filter_Clinical_Stage.csv"
+
+echo ""
+echo "[INFO] ROI eligibility exclusion log:"
+test -f "data/$SMOKE_TAG/roi_ineligible_patients_excluded_before_split.csv" \
+  && cat "data/$SMOKE_TAG/roi_ineligible_patients_excluded_before_split.csv" \
+  || echo "[INFO] No ROI-ineligible exclusions were recorded."
+
+find "results/$SMOKE_TAG/smoke_internal_cv/fold_1" -name "student_pet_only.pt" -print
+
+# Continue with CV5 only when this smoke command succeeds.
+# If it fails because one final stage group contains fewer than 5 patients,
+# follow Section 10 (CV3 fallback) rather than changing stage categories.
+
+================================================================================
+SECTION 7. RUN THE FINAL INCREASED-COHORT CV5 EXPERIMENT FROM SCRATCH
+================================================================================
+
+# This run uses a new STUDY_TAG, preserving your prior completed CV3 experiment.
+# It performs quantitative evaluation and optional B3 overlays. The new main
+# manuscript figures are generated separately in Section 8 from saved outputs.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$STUDY_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$RADIOMICS_PYTHON" \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --overlay-duplicate-patient-policy skip \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+echo ""
+echo "[INFO] Final completion status:"
+cat "results/$STUDY_TAG/PRE_B4_COMPLETION_STATUS.json"
+
+================================================================================
+SECTION 8. GENERATE AND SAVE ALL MAIN/SUPPLEMENTARY FIGURES FROM SAVED RESULTS
+================================================================================
+
+# This is post-hoc visualisation only: no model training or statistical
+# recomputation. It also refreshes the final archive to include the new figures.
+
+python scripts/visualisation/plot_saved_pre_b4_results.py \
+  --results-root "results/$STUDY_TAG" \
+  --data-root "data/$STUDY_TAG" \
+  --out-dir "results/$STUDY_TAG/figures/main_result_suite" \
+  --primary-label Clinical_Stage \
+  --primary-metric mAP@5 \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --dpi 300 \
+  --update-archive \
+  --archive-dir "run_archive/$STUDY_TAG" \
+  --archive-tar "${STUDY_TAG}_results_metadata.tar.gz"
+
+echo ""
+echo "[INFO] Figure manifest:"
+cat "results/$STUDY_TAG/figures/main_result_suite/figure_manifest.csv"
+
+echo ""
+echo "[INFO] Figure-input availability audit:"
+cat "results/$STUDY_TAG/figures/main_result_suite/figure_input_availability_audit.csv"
+
+find "results/$STUDY_TAG/figures/main_result_suite" \
+  -type f \( -name "*.png" -o -name "*.pdf" \) | sort
+
+================================================================================
+SECTION 9. FINAL OUTPUTS TO ARCHIVE AND USE FOR THE PAPER
+================================================================================
+
+# Final quantitative outputs:
+#
+# results/$STUDY_TAG/benchmark_internal_external/
+#   cv_metrics_summary.csv
+#   cv_pairwise_significance.csv
+#   subgroup_metrics_summary.csv
+#   subgroup_pairwise_significance.csv
+#   method_coverage_by_fold.csv
+#
+# results/$STUDY_TAG/hotspot_validation/evaluation/
+#   faithfulness/
+#   localisation/
+#   hne_concordance/
+#
+# results/$STUDY_TAG/figures/main_result_suite/
+#   00_main_figures/                     main retrieval + ablation figure
+#   01_cohort/                            cohort flow and exclusions
+#   02_primary_comparison/                CI plots and metric-at-k curves
+#   03_distributions/                     raw boxplots where available
+#   04_ablation_and_external_deltas/      paired effect-size forest plots
+#   05_subgroups/                         subgroup exploratory plots
+#   06_validation_faithfulness/           deletion faithfulness plots
+#   07_validation_roi_enrichment/         ROI-stratified hotspot validity plots
+#   08_validation_hne_concordance/        independent phenotype concordance plots
+#   09_implementation_audits/             coverage/overlap handling audits
+#
+# results/$STUDY_TAG/visualisations/B3/
+#   qualitative held-out overlays and duplicate-ID skip logs
+#
+# Final archive including figures:
+#   ${STUDY_TAG}_results_metadata.tar.gz
+#   ${STUDY_TAG}_results_metadata.tar.gz.sha256
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+tag = os.environ["STUDY_TAG"]
+coverage = Path(f"results/{tag}/retrieval_method_coverage_audit.csv")
+assert coverage.exists(), coverage
+c = pd.read_csv(coverage)
+print("\n[INFO] Method coverage status:")
+print(c.groupby(["method", "status"]).size().to_string())
+assert (c["status"] == "complete").all(), "At least one method has incomplete coverage."
+
+manifest = Path(f"results/{tag}/figures/main_result_suite/figure_manifest.csv")
+assert manifest.exists(), manifest
+figs = pd.read_csv(manifest)
+print("\n[INFO] Figure sets generated:", len(figs))
+print(figs[["category", "figure", "plot_type"]].to_string(index=False))
+PY
+
+================================================================================
+SECTION 10. ONLY IF CV5 FEASIBILITY FAILS: PRESPECIFIED CV3 FALLBACK
+================================================================================
+
+# Use this fallback only if Section 6 fails because the final retained
+# Clinical_Stage distribution cannot support five folds.
+#
+# This still evaluates the increased cohort but must be reported as CV3, not CV5.
+
+export N_SPLITS="3"
+export STUDY_TAG="pre_b4_increased_cohort_cv${N_SPLITS}_seed${SEED}"
+export SMOKE_TAG="${STUDY_TAG}_smoke"
+
+# Recreate COMMON_ARGS so it includes N_SPLITS=3.
+COMMON_ARGS=(
+  --source-manifest-csv "$SOURCE_MANIFEST"
+  --clinical-csv "$CLINICAL_CSV"
+  --module1-csv "$MODULE1_CSV"
+  --pet-retrieval-dir "$PET_RETRIEVAL_DIR"
+  --pet-normal-dir "$PET_NORMAL_DIR"
+  --hne-dir "$HNE_DIR"
+  --hne-phenotypes-csv "$HNE_PHENOTYPES"
+  --hne-continuous-cols "$HNE_COLS"
+  --tumour-label 1
+  --normal-label 2
+  --windows-drive-map "$WINDOWS_DRIVE_MAP"
+  --overlap-conflict-policy keep_lesion_drop_normal
+  --overlap-conflict-tolerance 1e-4
+  --roi-assignment-mode source_provenance
+  --min-region-tiles 2
+  --exclude-roi-ineligible-before-split
+  --radiomics-feature-protocol original_firstorder_shape
+  --device "$DEVICE"
+  --n-splits "$N_SPLITS"
+  --stratify-cols Clinical_Stage
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group
+  --label-cols Clinical_Stage,Survival
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group
+  --seed "$SEED"
+)
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$SMOKE_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$STUDY_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$RADIOMICS_PYTHON" \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --overlay-duplicate-patient-policy skip \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+python scripts/visualisation/plot_saved_pre_b4_results.py \
+  --results-root "results/$STUDY_TAG" \
+  --data-root "data/$STUDY_TAG" \
+  --out-dir "results/$STUDY_TAG/figures/main_result_suite" \
+  --primary-label Clinical_Stage \
+  --primary-metric mAP@5 \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --dpi 300 \
+  --update-archive \
+  --archive-dir "run_archive/$STUDY_TAG" \
+  --archive-tar "${STUDY_TAG}_results_metadata.tar.gz"
+
+================================================================================
+SECTION 11. RESUME COMMANDS AFTER A NON-MODEL FAILURE
+================================================================================
+
+# A. If B1/B2/B3 training and internal embedding exports are complete but the
+#    run fails during external baselines, benchmark, hotspot evaluation or
+#    overlays, rerun without deleting results:
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$STUDY_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --radiomics-python "$RADIOMICS_PYTHON" \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --overlay-duplicate-patient-policy skip \
+  --resume-from-external-baselines
+
+# Then generate/refresh the figure suite:
+python scripts/visualisation/plot_saved_pre_b4_results.py \
+  --results-root "results/$STUDY_TAG" \
+  --data-root "data/$STUDY_TAG" \
+  --out-dir "results/$STUDY_TAG/figures/main_result_suite" \
+  --primary-label Clinical_Stage \
+  --primary-metric mAP@5 \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --dpi 300 \
+  --update-archive \
+  --archive-dir "run_archive/$STUDY_TAG" \
+  --archive-tar "${STUDY_TAG}_results_metadata.tar.gz"
+
+# B. If only optional B3 overlays fail after quantitative validation has
+#    completed, resume only overlays and final archive:
+
+python scripts/run_pre_b4_main.py \
+  --study-tag "$STUDY_TAG" \
+  "${COMMON_ARGS[@]}" \
+  --visualise-b3 \
+  --overlay-duplicate-patient-policy skip \
+  --resume-from-visualisations
+
+# Then regenerate/refresh the statistical figure suite using the command above.
+
+================================================================================
+SECTION 12. CLAIM AND REPORTING BOUNDARIES
+================================================================================
+
+1. Clinical_Stage already uses I/II, III and IV; it is the retrieval label and
+   stratification column. Do not regroup it after results are observed.
+
+2. Primary reviewer-facing results should use CV5 only if the final
+   complete-case and ROI-eligible cohort supports CV5. If not, explicitly
+   report the increased-cohort CV3 protocol and the reason CV5 was infeasible.
+
+3. ROI-source validation must be reported as:
+     ROI-stratified attention-enrichment analysis
+   rather than independent spatial localisation, because existing PET tile
+   embeddings are assigned by lesion/normal export provenance.
+
+4. PET radiomics comparator is:
+     PET_Original_FirstOrder_Shape
+   and excludes texture feature classes and filtered image types.
+
+5. Qualitative overlay exclusions for duplicate source-manifest IDs affect
+   figures only and do not alter quantitative analysis.
+
+6. Boxplots are created only from raw held-out query/patient outputs. Effect
+   estimates and confidence intervals are displayed as forest plots.
+
+================================================================================
+END OF FINAL INCREASED-COHORT RUNBOOK V0.6.8
+================================================================================

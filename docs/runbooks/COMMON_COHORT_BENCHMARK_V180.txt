@@ -1,0 +1,66 @@
+# Common-cohort benchmark v1.8.0
+
+Benchmarks B1/B2/B3, external methods and B3iTS-HVox on the same available patients.
+
+It excludes a patient from a fold if that patient is missing from any included method embedding file or from the labels CSV. Missing cases are saved to `skipped_patients_long.csv`.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_common_cohort_benchmark_v180.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/benchmark/run_common_cohort_retrieval_benchmark.py
+```
+
+## Run after both fresh runs complete
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference-method B3iTS_HVox_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 6 \
+  --out-dir "results/${STUDY_TAG}/benchmark_common_b1b2b3_external_hvox"
+```
+
+## Outputs
+
+```text
+results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox/
+  common_cohort_audit_by_fold.csv
+  skipped_patients_long.csv
+  skipped_methods_missing_files.csv
+  included_methods.json
+  clinical_labels_common_for_benchmark.csv
+  cv_manifest_common_long.csv
+  benchmark/
+  benchmark_command.sh
+```
+
+Then use your benchmark summary script:
+
+```bash
+python scripts/visualisation/summarise_retrieval_benchmark_tables.py \
+  --benchmark-dir "results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox/benchmark" \
+  --out-dir "results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox/summary_tables" \
+  --primary-metric "mAP@k" \
+  --primary-k 5 \
+  --labels Clinical_Stage,Survival,Treatment_Group
+```

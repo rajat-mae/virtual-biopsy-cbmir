@@ -1,0 +1,29 @@
+protocol:
+  similarity: cosine
+  query_split: test
+  gallery_split: train
+  self_match_excluded: true_when_query_and_gallery_overlap
+  label_cols:
+  - Clinical_Stage
+  - Survival
+  ks:
+  - 1
+  - 3
+  - 5
+  - 7
+  - 10
+  reference_method: B3_hotspot
+statistics:
+  bootstrap_replicates: 2000
+  paired_randomisation_draws: 10000
+  multiple_testing: benjamini_hochberg_fdr
+  seed: 0
+expected_methods:
+- B3_hotspot
+- B2_hotspot
+- B1_hotspot
+- internal_global
+- Mahbod_ResNet50_PET_MIP
+- Mahbod_DenseNet121_PET_MIP
+- Denner_FM_export
+- RadiomicsRetrieval_export

@@ -1,0 +1,287 @@
+================================================================================
+ONE-COMMAND B1/B2/B3 CV5 SEED-2 TRAINING + VALIDATION + TOP-30 VISUALISATION
+Patch version: v0.8.4
+================================================================================
+
+SCOPE
+-----
+This workflow begins from the curated inputs already used by the B1/B2/B3
+repository:
+  - clinical labels CSV;
+  - Module-1 PET tile selection CSV;
+  - 512-D PET tile embedding JSONs;
+  - 512-D H&E tile embedding JSONs;
+  - continuous lesion-masked PET files for qualitative visualisation.
+
+It does not generate PET/H&E embeddings from raw NIfTI/WSI data.
+It does not run B4.
+
+The final visualisation uses:
+  - original working native PET array indexing;
+  - continuous PET lesion values from data/PET_image_mask/Non_Masked_Zero_*.nii;
+  - saved PET-only phenotype predictions;
+  - top 30 attention-ranked PET tiles.
+
+Top-30 increases painted lesion coverage relative to top-10; it does not
+guarantee that every visible PET voxel receives a phenotype label.
+
+================================================================================
+1. INSTALL THE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_b1_b2_b3_cv5_top30_training_inference_patch_v084.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  scripts/inference/infer_new_pet_patient_b3_cv5_ensemble_top30.py \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile \
+  scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  scripts/inference/infer_new_pet_patient_b3_cv5_ensemble_top30.py \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RESOLVE THE CURRENT CURATED INPUTS
+================================================================================
+
+# The previous output directory was misnamed cv3, but it contained CV5 folds.
+# This run writes NEW results to the correctly named CV5 seed-2 location.
+
+export STUDY_TAG="pre_b4_common_cohort_cv5_seed2"
+
+# Locate the clinical common-cohort table.
+for CANDIDATE in \
+  "data/pre_b4_common_cohort_cv5_seed2/clinical_labels_common.csv" \
+  "data/pre_b4_common_cohort_cv3_seed2/clinical_labels_common.csv" \
+  "data/clinical_labels.csv"; do
+  if [ -f "$CANDIDATE" ]; then
+    export CLINICAL_CSV="$CANDIDATE"
+    break
+  fi
+done
+test -s "${CLINICAL_CSV:-}" || { echo "[FAIL] Could not locate clinical labels CSV."; exit 1; }
+
+# Recover the input paths used by the existing five-fold configs when present.
+if [ -f "configs/pre_b4_common_cohort_cv3_seed2/cv/b3_fold_5.yaml" ]; then
+  export SOURCE_CONFIG="configs/pre_b4_common_cohort_cv3_seed2/cv/b3_fold_1.yaml"
+elif [ -f "configs/cv/b3_fold_5.yaml" ]; then
+  export SOURCE_CONFIG="configs/cv/b3_fold_1.yaml"
+else
+  export SOURCE_CONFIG=""
+fi
+
+if [ -n "$SOURCE_CONFIG" ]; then
+  export MODULE1_CSV="$(python - <<'PY'
+import os, yaml
+with open(os.environ["SOURCE_CONFIG"], "r") as handle:
+    c = yaml.safe_load(handle)
+print(c["paths"]["module1_tiles_csv"])
+PY
+)"
+  export PET_JSON_FOLDER="$(python - <<'PY'
+import os, yaml
+with open(os.environ["SOURCE_CONFIG"], "r") as handle:
+    c = yaml.safe_load(handle)
+print(c["paths"]["pet_json_folder"])
+PY
+)"
+  export HNE_JSON_FOLDER="$(python - <<'PY'
+import os, yaml
+with open(os.environ["SOURCE_CONFIG"], "r") as handle:
+    c = yaml.safe_load(handle)
+print(c["paths"]["hne_json_folder"])
+PY
+)"
+else
+  export MODULE1_CSV="data/module1_tiles_common.csv"
+  export PET_JSON_FOLDER="data/tile_embeddings_json/PET"
+  export HNE_JSON_FOLDER="data/tile_embeddings_json/hne"
+fi
+
+export PET_IMAGE_DIR="data/PET_image_mask"
+
+for FILE in "$CLINICAL_CSV" "$MODULE1_CSV"; do
+  test -s "$FILE" && echo "[OK] $FILE" || { echo "[FAIL] Missing/empty: $FILE"; exit 1; }
+done
+for DIR in "$PET_JSON_FOLDER" "$HNE_JSON_FOLDER" "$PET_IMAGE_DIR"; do
+  test -d "$DIR" && echo "[OK] $DIR" || { echo "[FAIL] Missing directory: $DIR"; exit 1; }
+done
+
+echo "[INFO] CLINICAL_CSV=$CLINICAL_CSV"
+echo "[INFO] MODULE1_CSV=$MODULE1_CSV"
+echo "[INFO] PET_JSON_FOLDER=$PET_JSON_FOLDER"
+echo "[INFO] HNE_JSON_FOLDER=$HNE_JSON_FOLDER"
+echo "[INFO] PET_IMAGE_DIR=$PET_IMAGE_DIR"
+
+================================================================================
+3. FULL FRESH TRAINING + INTERNAL VALIDATION + TOP-30 PET FIGURES
+================================================================================
+
+# This command deletes only outputs under the new correctly named STUDY_TAG.
+# It does not delete the earlier misnamed source run or input JSON/PET files.
+
+python scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --b1-config configs/distillation_b1.yaml \
+  --b2-config configs/distillation_b2.yaml \
+  --b3-config configs/distillation_b3_aligned.yaml \
+  --seed 2 \
+  --n-splits 5 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --epochs 1000 \
+  --device cpu \
+  --retrieval-evidence-top-k 30 \
+  --visual-top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+4. OPTIONAL: ADD FROZEN PET-MIP COMPARATORS
+================================================================================
+
+# Use this command instead of Section 3 when a valid PET baseline manifest is
+# available. It generates PET-MIP ResNet50 and DenseNet121 comparator vectors
+# and includes them in the same held-out CV evaluator.
+
+export PET_BASELINE_MANIFEST="data/pet_manifest.csv"
+
+python scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  --study-tag "${STUDY_TAG}_with_pet_mip_comparators" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --pet-baseline-manifest "$PET_BASELINE_MANIFEST" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --retrieval-evidence-top-k 30 \
+  --visual-top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+5. OPTIONAL: FORMAL HOTSPOT VALIDATION
+================================================================================
+
+# This requires broad-field PET candidate JSONs and the already-prepared
+# tumour/normal tile-region table. It is separate from the lesion PET
+# qualitative figure and should not be run using lesion-only JSONs.
+
+export BROAD_PET_JSON_FOLDER="data/tile_embeddings_json/PET_oesophagus_all"
+export TILE_REGION_CSV="data/hotspot_validation/tile_region_assignments.csv"
+export HNE_PHENOTYPES_CSV="data/hotspot_validation/hne_validation_phenotypes.csv"
+
+python scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  --study-tag "${STUDY_TAG}_hotspot_validation" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --retrieval-evidence-top-k 30 \
+  --visual-top-k 30 \
+  --lesion-threshold 0.05 \
+  --run-hotspot-validation \
+  --hotspot-pet-json-folder "$BROAD_PET_JSON_FOLDER" \
+  --tile-region-csv "$TILE_REGION_CSV" \
+  --hne-phenotypes-csv "$HNE_PHENOTYPES_CSV" \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --reset-output \
+  --confirm-reset DELETE_TARGET_STUDY_OUTPUTS
+
+================================================================================
+6. VALIDATION/FIGURE-ONLY RESUME FROM EXISTING TRAINED CHECKPOINTS
+================================================================================
+
+# Use this if CV5 checkpoints are already available under results/$STUDY_TAG/
+# and only benchmark or top-30 figures need to be regenerated.
+
+python scripts/pipeline/run_b1_b2_b3_cv5_training_validation_top30.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --module1-csv "$MODULE1_CSV" \
+  --pet-json-folder "$PET_JSON_FOLDER" \
+  --hne-json-folder "$HNE_JSON_FOLDER" \
+  --pet-image-dir "$PET_IMAGE_DIR" \
+  --seed 2 \
+  --n-splits 5 \
+  --epochs 1000 \
+  --device cpu \
+  --retrieval-evidence-top-k 30 \
+  --visual-top-k 30 \
+  --lesion-threshold 0.05 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --windows-drive-map D=/mnt/d \
+  --skip-training
+
+================================================================================
+EXPECTED CORE OUTPUTS
+================================================================================
+
+results/pre_b4_common_cohort_cv5_seed2/
+├── b3_alignment_leakage_audit.csv
+├── executed_pipeline_commands.json
+├── pipeline_protocol.json
+├── internal_cv/
+│   └── fold_<1-5>/
+│       ├── B1/student_pet_only.pt
+│       ├── B2/student_pet_only.pt
+│       ├── B3/student_pet_only.pt
+│       └── embeddings/
+│           ├── B1_hotspot.npz / B1_global.npz
+│           ├── B2_hotspot.npz / B2_global.npz
+│           └── B3_hotspot.npz / B3_global.npz
+├── benchmark/
+│   ├── cv_metrics_summary.csv
+│   ├── cv_pairwise_significance.csv
+│   └── subgroup_metrics_summary.csv
+└── visualisations/
+    ├── B1_B2_B3_saved_hotspot_labels_top30/
+    │   └── b1_b2_b3_hotspot_labels_test_long_all_folds.csv
+    └── B1_B2_B3_native_pet_top30/
+        ├── <patient>_fold<fold>_B1_B2_B3_legacy_native_pet_hotspots_top30.png/.pdf
+        ├── legacy_native_hotspot_overlap_summary_by_method.csv
+        └── legacy_native_hotspot_phenotype_composition.csv
+
+================================================================================
+END
+================================================================================

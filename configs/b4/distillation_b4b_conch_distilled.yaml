@@ -1,0 +1,34 @@
+# B4b: compact PET-only student distilled from the fold-trained B4a adapter.
+# It consumes original PET tile embeddings, while B4a provides PET-only targets
+# learnt against frozen H&E-CONCH patient anchors during training.
+experiment_name: b4b_distilled_from_conch_anchored_pet_adapter
+paths:
+  b4a_checkpoint: results/b4a_conch_anchor/b4a_pet_conch_adapter.pt
+  pet_conch_json_folder: data/tile_embeddings_json/PET_CONCH
+  student_pet_json_folder: data/tile_embeddings_json/PET
+  split_manifest: data/splits/patient_splits_seed0.csv
+  out_dir: results/b4b_conch_distilled
+model:
+  d_pet_in: 512
+  d_model: 32
+  k_pet: 4
+  n_heads: 2
+  n_layers: 1
+  d_ff: 128
+training:
+  device: cpu
+  seed: 0
+  epochs: 1000
+  lr: 0.003
+  weight_decay: 0.01
+loss_weights:
+  heat: 1.0
+  hotspot_embedding: 1.0
+  global_embedding: 0.25
+preprocessing:
+  data_mode: json_embeddings
+  pet_input: emb
+  student_input: original_pet_embeddings
+claims:
+  spatial_pet_hne_correspondence: false
+  status: experimental_deployment_comparator

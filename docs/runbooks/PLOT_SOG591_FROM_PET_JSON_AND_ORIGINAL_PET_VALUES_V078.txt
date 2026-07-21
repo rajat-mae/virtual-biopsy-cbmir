@@ -1,0 +1,164 @@
+================================================================================
+B1/B2/B3 ORIGINAL PET-VALUE VISUALISATION FROM PET JSON TILE GRID V0.7.8
+Patient example: hotspot-label patient_id SOG591, local files named 591
+================================================================================
+
+WHAT THIS FIX DOES
+------------------
+- Uses the lesion PET embedding JSON coordinate grid as the displayed support.
+- Samples original PET values from the supplied PET image at those same JSON tile
+  coordinates.
+- Supports ID aliasing such as SOG591 -> 591 automatically.
+- Therefore you can use local files such as:
+    data/.../591_tile_embeddings.json
+    data/.../Non_Masked_Zero_591.nii.gz
+  while your hotspot-label CSV still contains patient_id = SOG591.
+
+================================================================================
+1. INSTALL THE V0.7.8 PLOT FIX
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_original_pet_from_json_grid_patch_v078.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. SET YOUR CURRENT STUDY PATHS
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export RESULTS_ROOT="results/$STUDY_TAG"
+export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+
+export HOTSPOT_LABELS_CSV="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+# Set the folder that contains the lesion PET embedding JSON files.
+# This must be the same JSON-coordinate space used during inference.
+export PET_JSON_FOLDER="data/tile_embeddings_json/PET"
+
+# You said the PET image file is in the data folder and is named as Non_Masked_Zero_591.
+# Create a one-row manifest that maps the hotspot patient SOG591 to the original PET volume.
+mkdir -p data/source_manifests
+
+python - <<'PY'
+import pandas as pd
+df = pd.DataFrame([{
+    "patient_id": "591",
+    "pet_path": "data/Non_Masked_Zero_591.nii.gz"
+}])
+df.to_csv("data/source_manifests/pet_manifest_591_original_pet.csv", index=False)
+print(df)
+PY
+
+export SOURCE_PET_MANIFEST="data/source_manifests/pet_manifest_591_original_pet.csv"
+
+# Optional explicit ID map: hotspot-label ID -> local source/JSON ID
+python - <<'PY'
+import pandas as pd
+df = pd.DataFrame([{
+    "hotspot_patient_id": "SOG591",
+    "source_patient_id": "591"
+}])
+df.to_csv("data/source_manifests/patient_id_map_SOG591_to_591.csv", index=False)
+print(df)
+PY
+
+export PATIENT_ID_MAP="data/source_manifests/patient_id_map_SOG591_to_591.csv"
+
+export OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_original_pet_values_SOG591"
+
+================================================================================
+3. CHECK THAT THE LOCAL FILES EXIST
+================================================================================
+
+test -f "$HOTSPOT_LABELS_CSV" || { echo "[FAIL] Missing hotspot label CSV"; exit 1; }
+test -d "$PET_JSON_FOLDER" || { echo "[FAIL] Missing PET JSON folder"; exit 1; }
+test -f "data/Non_Masked_Zero_591.nii.gz" || { echo "[FAIL] Missing PET image data/Non_Masked_Zero_591.nii.gz"; exit 1; }
+
+# Check that there is a JSON for 591 or SOG591.
+find "$PET_JSON_FOLDER" -maxdepth 1 \( -name "591*.json" -o -name "SOG591*.json" \) | sort
+
+================================================================================
+4. PLOT SOG591 USING ORIGINAL PET VALUES
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR" \
+  --patient_ids SOG591 \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_mean \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+5. OPTIONAL: USE MAXIMUM PET VALUE PER TILE INSTEAD OF MEAN
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "${OUTPUT_DIR}_volume_max" \
+  --patient_ids SOG591 \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_max \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+6. VERIFY THE MAPPING
+================================================================================
+
+python - <<'PY'
+import os
+import pandas as pd
+
+audit = pd.read_csv(os.path.join(os.environ["OUTPUT_DIR"], "hotspot_phenotype_figure_audit.csv"))
+print(audit.to_string(index=False))
+
+coord = pd.read_csv(os.path.join(os.environ["OUTPUT_DIR"], "hotspot_coordinate_match_to_pet_json_audit.csv"))
+print("\nCoordinate match summary:")
+print(coord.groupby(["patient_id","method"], as_index=False)["coordinate_in_pet_json"].agg(["count","sum"]))
+PY
+
+================================================================================
+EXPECTED OUTPUT
+================================================================================
+
+$OUTPUT_DIR/
+  SOG591_fold<fold>_B1_B2_B3_pet_json_grid_original_pet_top10.png
+  SOG591_fold<fold>_B1_B2_B3_pet_json_grid_original_pet_top10.pdf
+  hotspot_coordinate_match_to_pet_json_audit.csv
+  hotspot_phenotype_composition_by_patient_method.csv
+  hotspot_phenotype_figure_audit.csv
+  pet_json_grid_original_pet_visualisation_protocol.json
+
+================================================================================
+NOTES
+================================================================================
+
+1. If your PET file is named Non_Masked_Zero_591.nii instead of .nii.gz, change
+   the one-row manifest accordingly.
+2. If the PET JSON file is not in data/tile_embeddings_json/PET, point
+   PET_JSON_FOLDER to the correct lesion-PET JSON folder.
+3. The visual support is always the JSON tile grid. The PET image is used only
+   to provide original PET values at those tile coordinates.
+================================================================================

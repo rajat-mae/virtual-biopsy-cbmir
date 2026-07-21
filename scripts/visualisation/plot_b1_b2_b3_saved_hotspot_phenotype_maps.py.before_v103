@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""JSON-grid-faithful B1/B2/B3 PET hotspot phenotype plotter.
+
+This plotter fixes the repeated grey-panel failure by using the *same support*
+for every panel:
+
+    the lesion PET tile coordinates saved in the PET embedding JSON.
+
+It does NOT decide whether a saved hotspot should be visible by intersecting it
+with a thresholded PET mask. That was the failure point in the earlier plotters:
+the PET NIfTI volume and saved hotspot coordinates can be in different array
+axis conventions, so lesion-mask gating can silently remove every colour label.
+
+Logic
+-----
+1. Load PET tile coordinates from the lesion PET JSON for each patient.
+2. Use those JSON coordinates as the lesion tile grid support.
+3. PET panel:
+      display each JSON tile block coloured by original PET value sampled from
+      the NIfTI volume at the same tile coordinate.
+4. B1/B2/B3 panels:
+      display all JSON tiles in grey;
+      overlay saved top-k hotspot coordinates as coloured blocks.
+5. If a saved hotspot coordinate is not present in the JSON grid, the script
+   still paints it by default and records this in the audit.
+
+This matches the intended visualisation: colours represent saved PET-student
+phenotype labels at the inference coordinates, while grey represents the PET
+tile grid support used by the model.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+from matplotlib import colors as mcolors
+
+
+LABEL_COLOURS = {
+    "Tumour Aggressiveness": "#ff851b",
+    "Tumor Aggressiveness": "#ff851b",
+    "Aggressiveness": "#ff851b",
+    "aggressiveness": "#ff851b",
+    "Tumour Instability": "#0074d9",
+    "Tumor Instability": "#0074d9",
+    "Instability": "#0074d9",
+    "instability": "#0074d9",
+    "Tumour Suppression": "#2ecc40",
+    "Tumor Suppression": "#2ecc40",
+    "Suppression": "#2ecc40",
+    "suppression": "#2ecc40",
+    "0": "#2ecc40",
+    "1": "#0074d9",
+    "2": "#ff851b",
+    "Unknown": "#9467bd",
+}
+
+ID_TO_LABEL = {
+    0: "Tumour Suppression",
+    1: "Tumour Instability",
+    2: "Tumour Aggressiveness",
+}
+
+PROB_COL_TO_LABEL = {
+    "p_aggressiveness": "Tumour Aggressiveness",
+    "p_tumour_aggressiveness": "Tumour Aggressiveness",
+    "prob_aggressiveness": "Tumour Aggressiveness",
+    "p_instability": "Tumour Instability",
+    "p_tumour_instability": "Tumour Instability",
+    "prob_instability": "Tumour Instability",
+    "p_suppression": "Tumour Suppression",
+    "p_tumour_suppression": "Tumour Suppression",
+    "prob_suppression": "Tumour Suppression",
+}
+
+
+def read_csv(path: str | Path) -> pd.DataFrame:
+    last = None
+    for enc in ("utf-8", "cp1252", "latin1"):
+        try:
+            return pd.read_csv(path, encoding=enc)
+        except UnicodeDecodeError as exc:
+            last = exc
+    raise last if last else RuntimeError(f"Could not read {path}")
+
+
+def parse_list(text: str) -> list[str]:
+    return [x.strip() for x in str(text).split(",") if x.strip()]
+
+
+def numeric_key(value: Any) -> str:
+    m = re.findall(r"\d+", str(value))
+    if not m:
+        return ""
+    return str(int(m[-1])) if m[-1].strip("0") else "0"
+
+
+def find_col(df: pd.DataFrame, candidates: list[str], required: bool = True) -> str | None:
+    for c in candidates:
+        if c in df.columns:
+            return c
+    lower = {str(c).lower(): c for c in df.columns}
+    for c in candidates:
+        if c.lower() in lower:
+            return lower[c.lower()]
+    if required:
+        raise SystemExit(f"[FAIL] Missing one of {candidates}. Available: {list(df.columns)}")
+    return None
+
+
+def norm_label(value: Any) -> str:
+    s = str(value).strip()
+    if s == "Tumor Aggressiveness":
+        return "Tumour Aggressiveness"
+    if s == "Tumor Instability":
+        return "Tumour Instability"
+    if s == "Tumor Suppression":
+        return "Tumour Suppression"
+    low = s.lower()
+    if "aggress" in low:
+        return "Tumour Aggressiveness"
+    if "instab" in low:
+        return "Tumour Instability"
+    if "supp" in low:
+        return "Tumour Suppression"
+    if not s:
+        return "Unknown"
+    return s
+
+
+def label_colour(label: str) -> str:
+    lab = norm_label(label)
+    return LABEL_COLOURS.get(lab, "#9467bd")
+
+
+def parse_drive_maps(items: list[str]) -> dict[str, Path]:
+    maps: dict[str, Path] = {}
+    for item in items:
+        if "=" not in item:
+            continue
+        drive, root = item.split("=", 1)
+        maps[drive.strip().rstrip(":").upper()] = Path(root.strip())
+    return maps
+
+
+def map_path(raw: Any, drive_maps: dict[str, Path]) -> Path:
+    text = str(raw).strip()
+    p = Path(text)
+    if p.exists():
+        return p
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", text)
+    if m:
+        drive = m.group(1).upper()
+        tail = m.group(2).replace("\\", "/")
+        return drive_maps.get(drive, Path(f"/mnt/{drive.lower()}")) / tail
+    return p
+
+
+def load_nifti(path: Path) -> np.ndarray:
+    try:
+        import nibabel as nib
+    except Exception as exc:
+        raise SystemExit(f"[FAIL] nibabel is required: {exc}")
+    return np.asarray(nib.load(str(path)).get_fdata(), dtype=np.float32)
+
+
+def find_json_path(folder: Path, patient_id: str) -> Path | None:
+    nk = numeric_key(patient_id)
+    candidates = [
+        folder / f"{patient_id}_tile_embeddings.json",
+        folder / f"{patient_id}.json",
+    ]
+    if nk:
+        candidates.extend([
+            folder / f"{nk}_tile_embeddings.json",
+            folder / f"SOG{int(nk):03d}_tile_embeddings.json",
+            folder / f"SOG{nk}_tile_embeddings.json",
+            folder / f"{int(nk):03d}_tile_embeddings.json",
+        ])
+    for p in candidates:
+        if p.exists():
+            return p
+    if nk:
+        for p in sorted(folder.glob("*.json")):
+            if numeric_key(p.name) == nk:
+                return p
+    return None
+
+
+def load_json_coords(folder: Path, patient_id: str) -> tuple[list[tuple[int, int, int]], str]:
+    path = find_json_path(folder, patient_id)
+    if path is None:
+        return [], ""
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    coords: list[tuple[int, int, int]] = []
+    if isinstance(obj, list):
+        for rec in obj:
+            if isinstance(rec, dict) and isinstance(rec.get("coord"), (list, tuple)) and len(rec["coord"]) >= 3:
+                z, y, x = rec["coord"][:3]
+                coords.append((int(round(float(z))), int(round(float(y))), int(round(float(x)))))
+    # preserve order but unique
+    seen = set()
+    out = []
+    for c in coords:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out, str(path)
+
+
+def phenotype_from_row(row: pd.Series) -> str:
+    for col in ("phenotype_label", "inferred_label", "predicted_label", "tile_label", "top_pet_tile_subtype", "label"):
+        if col in row.index and pd.notna(row[col]):
+            txt = str(row[col]).strip()
+            if txt:
+                return norm_label(txt)
+    for col in ("phenotype_id", "predicted_class", "class_id", "subtype_id"):
+        if col in row.index and pd.notna(row[col]):
+            try:
+                return ID_TO_LABEL.get(int(row[col]), str(int(row[col])))
+            except Exception:
+                return norm_label(row[col])
+    return "Unknown"
+
+
+def top_labels_from_row(row: pd.Series, top_k: int) -> list[str]:
+    if top_k <= 1:
+        return [phenotype_from_row(row)]
+    lower_to_actual = {str(c).lower(): c for c in row.index}
+    vals: list[tuple[str, float]] = []
+    for prob_col, lab in PROB_COL_TO_LABEL.items():
+        actual = lower_to_actual.get(prob_col.lower())
+        if actual is not None and pd.notna(row[actual]):
+            try:
+                vals.append((lab, float(row[actual])))
+            except Exception:
+                pass
+    if vals:
+        return [lab for lab, _ in sorted(vals, key=lambda x: x[1], reverse=True)[:top_k]]
+    return [phenotype_from_row(row)]
+
+
+def arr_index(z: int, y: int, x: int, axis_order: str) -> tuple[int, int, int]:
+    if axis_order == "zyx":
+        return z, y, x
+    if axis_order == "xyz":
+        return x, y, z
+    raise ValueError(axis_order)
+
+
+def in_bounds(idx: tuple[int, int, int], shape: tuple[int, int, int]) -> bool:
+    return all(0 <= idx[i] < shape[i] for i in range(3))
+
+
+def sample_tile_value(vol: np.ndarray, z: int, y: int, x: int, tile_size: int, axis_order: str, statistic: str) -> tuple[float, int, int]:
+    vals = []
+    for zz in range(z, z + tile_size):
+        for yy in range(y, y + tile_size):
+            for xx in range(x, x + tile_size):
+                idx = arr_index(zz, yy, xx, axis_order)
+                if in_bounds(idx, vol.shape):
+                    v = float(vol[idx])
+                    if np.isfinite(v):
+                        vals.append(v)
+    if not vals:
+        return float("nan"), 0, 0
+    arr = np.asarray(vals, dtype=np.float32)
+    nonzero = int(np.count_nonzero(arr))
+    if statistic == "max":
+        val = float(np.nanmax(arr))
+    elif statistic == "median":
+        val = float(np.nanmedian(arr))
+    else:
+        nz = arr[arr != 0]
+        val = float(np.nanmean(nz)) if nz.size else float(np.nanmean(arr))
+    return val, int(len(vals)), nonzero
+
+
+def choose_axis_from_json(vol: np.ndarray, coords: list[tuple[int, int, int]], tile_size: int) -> tuple[str, dict[str, Any]]:
+    scores: dict[str, Any] = {}
+    for axis in ("zyx", "xyz"):
+        n_valid = 0
+        n_nonzero = 0
+        mean_vals = []
+        for z, y, x in coords:
+            val, n, nz = sample_tile_value(vol, z, y, x, tile_size, axis, "mean")
+            n_valid += int(n > 0)
+            n_nonzero += int(nz > 0)
+            if np.isfinite(val):
+                mean_vals.append(val)
+        scores[axis] = {
+            "n_valid_tiles": int(n_valid),
+            "n_nonzero_tiles": int(n_nonzero),
+            "mean_sampled_value": float(np.nanmean(mean_vals)) if mean_vals else float("nan"),
+        }
+    # Prefer more nonzero sampled PET tiles; then valid; then zyx for tie.
+    best = max(("zyx", "xyz"), key=lambda a: (scores[a]["n_nonzero_tiles"], scores[a]["n_valid_tiles"], 1 if a == "zyx" else 0))
+    return best, scores
+
+
+def display_extent(coords: list[tuple[int, int, int]], tile_size: int) -> tuple[float, float, float, float, float, float]:
+    arr = np.asarray(coords, dtype=float)
+    zmin, ymin, xmin = arr.min(axis=0)
+    zmax, ymax, xmax = arr.max(axis=0) + tile_size
+    return xmin, xmax, ymin, ymax, zmin, zmax
+
+
+def configure_axes(ax, coords: list[tuple[int, int, int]], tile_size: int) -> None:
+    xmin, xmax, ymin, ymax, zmin, zmax = display_extent(coords, tile_size)
+    cx = (xmin + xmax) / 2.0
+    cy = (ymin + ymax) / 2.0
+    cz = (zmin + zmax) / 2.0
+    span = max(xmax - xmin, ymax - ymin, zmax - zmin)
+    half = max(float(span) / 2.0 * 1.15, 1.0)
+    ax.set_xlim(cx - half, cx + half)
+    ax.set_ylim(cy - half, cy + half)
+    ax.set_zlim(cz - half, cz + half)
+    ax.set_xlabel("X")
+    ax.set_ylabel("Y")
+    ax.set_zlabel("Z")
+    ax.set_xticks([round(cx - half), round(cx + half)])
+    ax.set_yticks([round(cy - half), round(cy + half)])
+    ax.set_zticks([round(cz - half), round(cz + half)])
+
+
+def draw_tile_blocks(
+    ax,
+    coords: list[tuple[int, int, int]],
+    colours: list[Any] | Any,
+    tile_size: int,
+    alpha: float,
+    shade: bool = False,
+) -> None:
+    if not coords:
+        return
+    z = np.asarray([c[0] for c in coords], dtype=float)
+    y = np.asarray([c[1] for c in coords], dtype=float)
+    x = np.asarray([c[2] for c in coords], dtype=float)
+    ax.bar3d(
+        x,
+        y,
+        z,
+        tile_size,
+        tile_size,
+        tile_size,
+        color=colours,
+        alpha=alpha,
+        shade=shade,
+        edgecolor="none",
+        linewidth=0,
+        zsort="average",
+    )
+
+
+def draw_labelled_tiles(
+    ax,
+    rows: pd.DataFrame,
+    z_col: str,
+    y_col: str,
+    x_col: str,
+    rank_col: str,
+    tile_size: int,
+    label_bands_top_k: int,
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    counts: dict[str, int] = {}
+    audit: list[dict[str, Any]] = []
+    for _, row in rows.sort_values(rank_col).iterrows():
+        z, y, x = int(row[z_col]), int(row[y_col]), int(row[x_col])
+        labs = top_labels_from_row(row, label_bands_top_k)
+        labs = [norm_label(lab) for lab in labs]
+        if not labs:
+            labs = ["Unknown"]
+
+        if len(labs) <= 1:
+            lab = labs[0]
+            draw_tile_blocks(ax, [(z, y, x)], label_colour(lab), tile_size, alpha=0.96)
+            counts[lab] = counts.get(lab, 0) + 1
+            audit.append({"z": z, "y": y, "x": x, "phenotype_label": lab, "n_bands": 1})
+        else:
+            # Split along X into bands, like the earlier Panel-C logic.
+            width = max(1, tile_size // len(labs))
+            for i, lab in enumerate(labs):
+                bx = x + i * width
+                bw = tile_size - i * width if i == len(labs) - 1 else width
+                ax.bar3d(
+                    [bx],
+                    [y],
+                    [z],
+                    [bw],
+                    [tile_size],
+                    [tile_size],
+                    color=label_colour(lab),
+                    alpha=0.96,
+                    shade=False,
+                    edgecolor="none",
+                    linewidth=0,
+                    zsort="average",
+                )
+                counts[lab] = counts.get(lab, 0) + 1
+            audit.append({"z": z, "y": y, "x": x, "phenotype_label": ";".join(labs), "n_bands": len(labs)})
+    return counts, audit
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hotspot_labels_csv", "--attention_csv", dest="hotspot_labels_csv", required=True)
+    parser.add_argument("--pet_json_folder", required=True)
+    parser.add_argument("--source_pet_manifest_csv", required=True)
+    parser.add_argument("--out_dir", required=True)
+    parser.add_argument("--patient_ids", default="")
+    parser.add_argument("--methods", default="B1,B2,B3")
+    parser.add_argument("--folds", default="")
+    parser.add_argument("--top_k", type=int, default=30)
+    parser.add_argument("--tile_size", type=int, default=5)
+    parser.add_argument("--coord_mode", choices=["start"], default="start")
+    parser.add_argument("--volume_axis_order", choices=["auto", "zyx", "xyz"], default="auto")
+    parser.add_argument("--pet_value_statistic", choices=["mean", "median", "max"], default="mean")
+    parser.add_argument("--label_bands_top_k", type=int, default=1)
+    parser.add_argument("--context_alpha", type=float, default=0.16)
+    parser.add_argument("--paint_alpha", type=float, default=0.96)
+    parser.add_argument("--plot_missing_hotspots", action="store_true", default=True)
+    parser.add_argument("--hide_missing_hotspots", dest="plot_missing_hotspots", action="store_false")
+    # Compatibility options accepted but not used for gating.
+    parser.add_argument("--pet_mask_mode", default="threshold")
+    parser.add_argument("--lesion_threshold", type=float, default=0.05)
+    parser.add_argument("--lesion_filter_mode", default="any")
+    parser.add_argument("--min_frac", type=float, default=0.10)
+    parser.add_argument("--mask_percentile", type=float, default=None)
+    parser.add_argument("--no_restrict_to_lesion", action="store_true")
+    parser.add_argument("--paint_outside_mask_when_no_overlap", action="store_true")
+    parser.add_argument("--windows_drive_map", action="append", default=[])
+    parser.add_argument("--duplicate_patient_policy", choices=["skip", "first", "error"], default="skip")
+    parser.add_argument("--save_subclass_percentages_csv", default="")
+    args = parser.parse_args()
+
+    labels = read_csv(args.hotspot_labels_csv)
+    if labels.empty:
+        raise SystemExit("[FAIL] Hotspot labels CSV is empty.")
+
+    pid_col = find_col(labels, ["patient_id", "pid"])
+    method_col = find_col(labels, ["method"], required=False)
+    fold_col = find_col(labels, ["fold"], required=False)
+    rank_col = find_col(labels, ["hotspot_rank", "rank", "attention_rank"], required=False)
+    z_col = find_col(labels, ["z", "coord_z", "pet_z"])
+    y_col = find_col(labels, ["y", "coord_y", "pet_y"])
+    x_col = find_col(labels, ["x", "coord_x", "pet_x"])
+
+    labels = labels.copy()
+    labels[pid_col] = labels[pid_col].astype(str).str.strip()
+    if method_col is None:
+        labels["method"] = "B3"
+        method_col = "method"
+    labels[method_col] = labels[method_col].astype(str).str.upper().str.strip()
+    if rank_col is None:
+        labels["hotspot_rank"] = labels.groupby([pid_col, method_col]).cumcount() + 1
+        rank_col = "hotspot_rank"
+    labels[rank_col] = pd.to_numeric(labels[rank_col], errors="coerce").fillna(999999).astype(int)
+
+    methods = [m.upper() for m in parse_list(args.methods)]
+    labels = labels[labels[method_col].isin(methods)].copy()
+    if args.folds and fold_col is not None:
+        wanted = {int(x) for x in parse_list(args.folds)}
+        labels = labels[labels[fold_col].astype(int).isin(wanted)].copy()
+    if labels.empty:
+        raise SystemExit("[FAIL] No hotspot rows remain after method/fold filtering.")
+
+    labels = labels.sort_values([pid_col, method_col, rank_col])
+    labels = labels.groupby([pid_col, method_col], as_index=False).head(args.top_k)
+
+    manifest = read_csv(args.source_pet_manifest_csv)
+    man_pid_col = find_col(manifest, ["patient_id", "pid"])
+    pet_col = find_col(manifest, ["pet_path", "PET_path", "image_path", "nii_path", "pet_nii", "pet"])
+    manifest = manifest.copy()
+    manifest[man_pid_col] = manifest[man_pid_col].astype(str).str.strip()
+
+    dup = manifest[manifest[man_pid_col].duplicated(keep=False)]
+    if not dup.empty:
+        if args.duplicate_patient_policy == "error":
+            raise SystemExit("[FAIL] Duplicate patient IDs in source PET manifest.")
+        if args.duplicate_patient_policy == "skip":
+            ids = set(dup[man_pid_col].astype(str))
+            manifest = manifest[~manifest[man_pid_col].isin(ids)].copy()
+        else:
+            manifest = manifest.drop_duplicates(man_pid_col, keep="first").copy()
+
+    drive_maps = parse_drive_maps(args.windows_drive_map)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pet_json_folder = Path(args.pet_json_folder)
+
+    patient_ids = parse_list(args.patient_ids) if args.patient_ids else sorted(labels[pid_col].astype(str).unique())
+
+    fig_rows = []
+    coord_rows = []
+    comp_rows = []
+    pct_rows = []
+
+    for patient_id in patient_ids:
+        patient_labels = labels[labels[pid_col].astype(str) == str(patient_id)].copy()
+        if patient_labels.empty:
+            fig_rows.append({"patient_id": patient_id, "status": "no_hotspot_rows"})
+            continue
+
+        json_coords, json_path = load_json_coords(pet_json_folder, patient_id)
+        if not json_coords:
+            fig_rows.append({"patient_id": patient_id, "status": "missing_or_empty_pet_json"})
+            continue
+        json_set = set(json_coords)
+
+        man = manifest[manifest[man_pid_col].astype(str) == str(patient_id)]
+        if man.empty:
+            nk = numeric_key(patient_id)
+            man = manifest[manifest[man_pid_col].map(numeric_key) == nk]
+        if len(man) != 1:
+            fig_rows.append({"patient_id": patient_id, "status": f"manifest_match_count_{len(man)}"})
+            continue
+
+        pet_path = map_path(man.iloc[0][pet_col], drive_maps)
+        if not pet_path.exists():
+            fig_rows.append({"patient_id": patient_id, "status": "pet_path_missing", "pet_path": str(pet_path)})
+            continue
+
+        try:
+            vol = load_nifti(pet_path)
+        except Exception as exc:
+            fig_rows.append({"patient_id": patient_id, "status": "pet_load_failed", "message": str(exc), "pet_path": str(pet_path)})
+            continue
+
+        if args.volume_axis_order == "auto":
+            axis_order, axis_scores = choose_axis_from_json(vol, json_coords, args.tile_size)
+        else:
+            axis_order = args.volume_axis_order
+            _, axis_scores = choose_axis_from_json(vol, json_coords, args.tile_size)
+
+        # PET tile values sampled on the JSON grid.
+        pet_values = []
+        sample_rows = []
+        for z, y, x in json_coords:
+            val, n, nz = sample_tile_value(vol, z, y, x, args.tile_size, axis_order, args.pet_value_statistic)
+            pet_values.append(val)
+            sample_rows.append({"z": z, "y": y, "x": x, "sampled_pet_value": val, "n_sampled_voxels": n, "n_nonzero_voxels": nz})
+
+        pet_values_arr = np.asarray(pet_values, dtype=float)
+        finite = np.isfinite(pet_values_arr)
+        if not np.any(finite):
+            pet_norm = np.ones_like(pet_values_arr)
+        else:
+            lo = float(np.nanmin(pet_values_arr[finite]))
+            hi = float(np.nanmax(pet_values_arr[finite]))
+            pet_norm = (pet_values_arr - lo) / (hi - lo + 1e-8)
+            pet_norm[~finite] = 0.0
+        pet_colours = plt.cm.hot(pet_norm)
+
+        fold_text = ""
+        if fold_col is not None and fold_col in patient_labels.columns:
+            folds = sorted(patient_labels[fold_col].dropna().astype(int).unique().tolist())
+            if len(folds) == 1:
+                fold_text = f" | fold {folds[0]}"
+
+        ncols = 1 + len(methods)
+        fig = plt.figure(figsize=(5.2 * ncols, 5.8), dpi=160)
+        fig.suptitle(f"{patient_id}{fold_text} | top-{args.top_k} saved PET hotspot labels", fontsize=14, fontweight="bold")
+
+        ax = fig.add_subplot(1, ncols, 1, projection="3d")
+        ax.set_title("PET lesion tile grid\n(original PET sampled)")
+        draw_tile_blocks(ax, json_coords, list(pet_colours), args.tile_size, alpha=0.96)
+        sm = plt.cm.ScalarMappable(cmap="hot")
+        sm.set_array(pet_values_arr[finite] if np.any(finite) else np.array([0, 1]))
+        cbar = fig.colorbar(sm, ax=ax, fraction=0.035, pad=0.02, location="left")
+        cbar.set_label("Sampled PET intensity", fontsize=9)
+        configure_axes(ax, json_coords, args.tile_size)
+
+        legend_labels = []
+        total_rows = 0
+        total_painted = 0
+        pretty = {
+            "B1": "B1: distilled baseline",
+            "B2": "B2: raw-space pseudo-label",
+            "B3": "B3: aligned pseudo-label",
+        }
+
+        for i, method in enumerate(methods, start=2):
+            ax = fig.add_subplot(1, ncols, i, projection="3d")
+            ax.set_title(pretty.get(method, method))
+
+            # Grey context = exact PET JSON support.
+            draw_tile_blocks(ax, json_coords, "#d9d9d9", args.tile_size, alpha=args.context_alpha)
+
+            mdf = patient_labels[patient_labels[method_col].astype(str).str.upper() == method].copy()
+            mdf = mdf.sort_values(rank_col).head(args.top_k)
+            total_rows += int(len(mdf))
+
+            # Optionally draw non-JSON hotspot coords too.
+            rows_to_draw = []
+            for _, row in mdf.iterrows():
+                z, y, x = int(row[z_col]), int(row[y_col]), int(row[x_col])
+                in_json = (z, y, x) in json_set
+                if in_json or args.plot_missing_hotspots:
+                    rows_to_draw.append(row)
+
+            counts, audits = draw_labelled_tiles(
+                ax=ax,
+                rows=pd.DataFrame(rows_to_draw) if rows_to_draw else pd.DataFrame(columns=mdf.columns),
+                z_col=z_col,
+                y_col=y_col,
+                x_col=x_col,
+                rank_col=rank_col,
+                tile_size=args.tile_size,
+                label_bands_top_k=args.label_bands_top_k,
+            )
+            method_painted = int(sum(counts.values()))
+            total_painted += method_painted
+            legend_labels.extend(list(counts.keys()))
+
+            for _, row in mdf.iterrows():
+                z, y, x = int(row[z_col]), int(row[y_col]), int(row[x_col])
+                in_json = (z, y, x) in json_set
+                labs = top_labels_from_row(row, args.label_bands_top_k)
+                coord_rows.append(
+                    {
+                        "patient_id": patient_id,
+                        "method": method,
+                        "hotspot_rank": int(row[rank_col]),
+                        "z": z, "y": y, "x": x,
+                        "coord_in_pet_json": bool(in_json),
+                        "plotted_even_if_not_in_json": bool((not in_json) and args.plot_missing_hotspots),
+                        "phenotype_label": ";".join(norm_label(l) for l in labs),
+                        "selected_axis_order_for_pet_sampling": axis_order,
+                        "axis_sampling_scores_json": json.dumps(axis_scores),
+                    }
+                )
+
+            for lab, n in counts.items():
+                comp_rows.append(
+                    {
+                        "patient_id": patient_id,
+                        "method": method,
+                        "phenotype_label": lab,
+                        "n_topk_tiles_painted": int(n),
+                        "n_topk_rows": int(len(mdf)),
+                        "n_json_context_tiles": int(len(json_coords)),
+                        "percent_of_json_tiles": round(100.0 * int(n) / max(1, len(json_coords)), 3),
+                    }
+                )
+
+            pct_row = {
+                "patient_id": patient_id,
+                "method": method,
+                "n_json_context_tiles": int(len(json_coords)),
+                "n_topk_rows": int(len(mdf)),
+                "n_topk_tiles_painted": int(method_painted),
+                "percent_of_json_tiles_painted": round(100.0 * method_painted / max(1, len(json_coords)), 3),
+            }
+            for lab in ["Tumour Aggressiveness", "Tumour Instability", "Tumour Suppression", "Unknown"]:
+                pct_row[f"{lab}_tiles"] = int(counts.get(lab, 0))
+            pct_rows.append(pct_row)
+
+            configure_axes(ax, json_coords, args.tile_size)
+
+        if legend_labels:
+            palette = {lab: label_colour(lab) for lab in sorted(set(legend_labels))}
+            handles = [Patch(color=palette[lab], label=lab) for lab in palette]
+            fig.legend(handles=handles, title="Inferred labels", bbox_to_anchor=(0.985, 0.90), loc="upper right", fontsize=8, title_fontsize=8)
+
+        fig.text(
+            0.01,
+            0.02,
+            f"Grey = PET JSON tile grid; colours = saved top-k PET phenotype annotations. PET sampling axis: {axis_order}.",
+            ha="left",
+            fontsize=8,
+        )
+        fig.tight_layout(rect=(0, 0.04, 0.985, 0.92))
+
+        fold_part = fold_text.replace(" | ", "_").replace(" ", "") if fold_text else ""
+        stem = f"{patient_id}{fold_part}_{'_'.join(methods)}_json_grid_hotspots_top{args.top_k}"
+        png = out_dir / f"{stem}.png"
+        pdf = out_dir / f"{stem}.pdf"
+        fig.savefig(png, dpi=300, bbox_inches="tight")
+        fig.savefig(pdf, bbox_inches="tight")
+        plt.close(fig)
+
+        fig_rows.append(
+            {
+                "patient_id": patient_id,
+                "status": "plotted",
+                "pet_json_path": json_path,
+                "pet_path": str(pet_path),
+                "selected_axis_order_for_pet_sampling": axis_order,
+                "axis_sampling_scores_json": json.dumps(axis_scores),
+                "n_json_context_tiles": int(len(json_coords)),
+                "n_topk_label_rows": int(total_rows),
+                "n_topk_tiles_painted": int(total_painted),
+                "png": str(png),
+                "pdf": str(pdf),
+            }
+        )
+
+    fig_df = pd.DataFrame(fig_rows)
+    coord_df = pd.DataFrame(coord_rows)
+    comp_df = pd.DataFrame(comp_rows)
+    pct_df = pd.DataFrame(pct_rows)
+
+    fig_df.to_csv(out_dir / "legacy_native_hotspot_figure_audit.csv", index=False)
+    coord_df.to_csv(out_dir / "legacy_native_hotspot_coordinate_overlap_audit.csv", index=False)
+    comp_df.to_csv(out_dir / "legacy_native_hotspot_phenotype_composition.csv", index=False)
+
+    pct_csv = Path(args.save_subclass_percentages_csv) if args.save_subclass_percentages_csv else out_dir / "panelc_subclass_percentages.csv"
+    pct_df.to_csv(pct_csv, index=False)
+
+    plotted = fig_df[fig_df["status"].astype(str) == "plotted"] if not fig_df.empty else pd.DataFrame()
+    if plotted.empty:
+        raise SystemExit(f"[FAIL] No figures plotted. Review {out_dir / 'legacy_native_hotspot_figure_audit.csv'}")
+
+    print(f"[OK] Plotted {len(plotted)} patient figure(s) to {out_dir}")
+    print(f"[OK] Figure audit: {out_dir / 'legacy_native_hotspot_figure_audit.csv'}")
+    print(f"[OK] Coordinate audit: {out_dir / 'legacy_native_hotspot_coordinate_overlap_audit.csv'}")
+    print(f"[OK] Phenotype composition: {out_dir / 'legacy_native_hotspot_phenotype_composition.csv'}")
+    print(f"[OK] Subclass percentages: {pct_csv}")
+
+
+if __name__ == "__main__":
+    main()

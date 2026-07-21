@@ -1,0 +1,4 @@
+patient_id,image_path,label
+SOG001,data/hne_tiles/SOG001_tile_0001.png,proliferative
+SOG001,data/hne_tiles/SOG001_tile_0002.png,suppression
+SOG002,data/hne_tiles/SOG002_tile_0001.png,instability

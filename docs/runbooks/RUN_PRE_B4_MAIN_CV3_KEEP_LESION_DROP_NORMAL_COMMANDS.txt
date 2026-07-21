@@ -1,0 +1,198 @@
+================================================================================
+PATCH V0.6.0: KEEP LESION EMBEDDINGS AND DROP SHARED NORMAL PET COORDINATES
+THREE-FOLD PRE-B4 STUDY USING EXISTING GROUPED Clinical_Stage
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHY THIS REVISION IS REQUIRED
+-----------------------------
+The previous handling removed non-equivalent shared coordinates from both PET
+sources. For some patients, all lesion candidate coordinates overlapped with
+coordinates in PET_normal; deleting both therefore removed all lesion evidence.
+
+The revised policy is:
+
+    for any PET coordinate in BOTH lesion-source and PET_normal JSONs:
+        retain the lesion-source embedding;
+        drop the normal-source embedding at that coordinate;
+        log whether the dropped normal vector was identical or non-equivalent.
+
+This is the appropriate direction because:
+  - tumour evidence should not be removed merely because a normal-source export
+    contains the same coordinate;
+  - shared coordinates must not contribute to the normal comparator set;
+  - clean normal evaluation should rely only on normal-only candidate tiles
+    subsequently confirmed using segmentation label 2.
+
+The change applies ONLY to broad-ROI hotspot validation and visualisation.
+It does NOT change:
+  - lesion-scope B1/B2/B3 retrieval training;
+  - PET-adapted lesion radiomics;
+  - PET-MIP lesion baseline comparisons.
+
+================================================================================
+1. INSTALL PATCH V0.6.0
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_main_keep_lesion_drop_normal_patch_v060.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py
+
+python scripts/run_pre_b4_main.py --help | grep -E 'overlap-conflict-policy|overlap-conflict-tolerance|n-splits'
+
+================================================================================
+2. RESTART THE CLEAN CV3 SMOKE TEST
+================================================================================
+
+# Clinical_Stage already stores the grouped categories I/II, III and IV.
+# Use it directly; do not apply an additional grouped-stage transform.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+3. REVIEW BROAD-ROI LESION-PRIORITY HANDLING BEFORE FINAL TRAINING
+================================================================================
+
+cat data/pre_b4_common_cohort_cv3_seed0/pet_embedding_merge_conflict_handling_summary.json
+
+echo ""
+echo "All normal-source shared coordinates dropped, with lesion source retained:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/pet_normal_shared_coordinate_drops.csv \
+  | less -S
+
+echo ""
+echo "Subset with non-equivalent lesion/normal embeddings:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/pet_embedding_merge_conflicts.csv \
+  | less -S
+
+echo ""
+echo "Per-patient retained tile summary:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/pet_broad_roi_merge_summary.csv \
+  | less -S
+
+echo ""
+echo "Post-handling tumour/clean-normal tile eligibility:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/hotspot_localisation_region_eligibility.csv \
+  | less -S
+
+# Acceptance criteria before full training:
+#   - every retained patient has lesion-source PET tiles remaining;
+#   - every retained patient has normal-only PET tiles remaining;
+#   - every retained patient has >=2 tumour and >=2 normal_clean tiles after
+#     segmentation-based ROI assignment;
+#   - the number/fraction of dropped normal-source coordinates is reported.
+
+================================================================================
+4. RUN COMPLETE THREE-FOLD PRE-B4 ANALYSIS
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+5. NEW LOGS GENERATED BY THIS POLICY
+================================================================================
+
+data/pre_b4_common_cohort_cv3_seed0/
+    pet_normal_shared_coordinate_drops.csv
+        Every shared coordinate dropped from PET_normal while the lesion vector
+        is retained. Includes whether the source embeddings were non-equivalent.
+
+    pet_embedding_merge_conflicts.csv
+        Subset of shared coordinates for which lesion and normal vectors differed
+        by more than the specified tolerance.
+
+    pet_broad_roi_merge_summary.csv
+        Per-patient input tile counts, dropped normal-source overlap counts,
+        retained lesion-only and normal-only counts and handled-overlap fractions.
+
+    pet_embedding_merge_conflict_handling_summary.json
+        Overall policy, tolerance, affected patients and retained-output summary.
+
+    hotspot_localisation_region_eligibility.csv
+        Tumour/normal-clean eligibility after lesion-priority handling.
+
+================================================================================
+6. METHOD REPORTING STATEMENT
+================================================================================
+
+Use the following wording in the hotspot-validation Methods section:
+
+"To construct the broad-region PET candidate set, coordinates exported in both
+the lesion-derived and normal-oesophagus-derived PET embedding collections were
+resolved using lesion-priority handling: the lesion-derived vector was retained,
+whereas the duplicate normal-derived vector was excluded. This prevented
+overlapping spatial coordinates from contributing to the normal comparator while
+preserving candidate tumour evidence. All excluded normal-source coordinates,
+including those with non-equivalent embeddings, were logged. This processing
+was applied only to tumour-versus-normal hotspot validation and did not alter
+the lesion-scope retrieval models or PET-adapted lesion baselines."
+
+================================================================================
+END OF PATCH V0.6.0 COMMAND GUIDE
+================================================================================

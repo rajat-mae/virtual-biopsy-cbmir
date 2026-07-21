@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+import argparse, json, re, random
+from pathlib import Path
+import numpy as np, pandas as pd
+
+def read_csv(p):
+    for enc in ("utf-8","cp1252","latin1"):
+        try: return pd.read_csv(p, encoding=enc)
+        except UnicodeDecodeError: pass
+    return pd.read_csv(p)
+
+def nkey(x):
+    m=re.findall(r"\d+",str(x)); return str(int(m[-1])) if m else ""
+
+def load_nii(path):
+    import nibabel as nib
+    return np.asarray(nib.load(str(path)).get_fdata(), dtype=np.float32)
+
+def slc(z0,z1,y0,y1,x0,x1,order):
+    return np.s_[z0:z1,y0:y1,x0:x1] if order=="zyx" else np.s_[x0:x1,y0:y1,z0:z1]
+
+def robust_norm(x,m):
+    v=x[m>0]; 
+    if v.size==0: v=x[np.isfinite(x)]
+    med=np.nanmedian(v) if v.size else 0.; q1,q3=np.nanpercentile(v,[25,75]) if v.size else (0,1)
+    return np.clip((x-med)/max(q3-q1,1e-6),-5,8).astype(np.float32)
+
+def json_path(folder,pid):
+    folder=Path(folder); nk=nkey(pid)
+    names=[f"{pid}_tile_embeddings.json",f"{pid}.json"]
+    if nk: names += [f"{nk}_tile_embeddings.json",f"{int(nk):03d}_tile_embeddings.json",f"SOG{int(nk):03d}_tile_embeddings.json",f"SOG{nk}_tile_embeddings.json"]
+    for name in names:
+        p=folder/name
+        if p.exists(): return p
+    for p in folder.glob("*.json"):
+        if nk and nkey(p.name)==nk: return p
+    return None
+
+def vecs(obj):
+    items=obj if isinstance(obj,list) else obj.get("tiles",obj.get("records",[])) if isinstance(obj,dict) else []
+    out=[]
+    for r in items:
+        if isinstance(r,dict):
+            for k in ["embedding","features","feature","feat","vector","z"]:
+                if k in r:
+                    a=np.asarray(r[k],dtype=np.float32)
+                    if a.ndim==1 and a.size>3: out.append(a); break
+    return out
+
+def load_hne(hne_dir, ids):
+    out={}
+    for pid in ids:
+        p=json_path(hne_dir,pid)
+        if not p: continue
+        try:
+            vs=vecs(json.loads(p.read_text()))
+            if vs:
+                dim=pd.Series([v.size for v in vs]).value_counts().index[0]
+                out[pid]=np.stack([v for v in vs if v.size==dim]).mean(0).astype(np.float32)
+        except Exception: pass
+    return out
+
+def split_fold(cv,fold):
+    pid="patient_id" if "patient_id" in cv.columns else "pid"
+    cv=cv.copy(); cv[pid]=cv[pid].astype(str).str.strip()
+    if "split" in cv.columns:
+        f=cv[cv.fold.astype(int)==fold]; s=f.split.astype(str).str.lower()
+        tr=set(f[s.isin(["train","training"])][pid]); va=set(f[s.isin(["val","valid","validation"])][pid]); te=set(f[s.isin(["test","heldout","held_out"])][pid])
+        if not va: va=set(te)
+        return tr,va,te
+    te=set(cv[cv.fold.astype(int)==fold][pid]); allp=set(cv[pid]); return allp-te,te,te
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument("--volume_manifest_csv",required=True); ap.add_argument("--cv_manifest_csv",required=True); ap.add_argument("--fold",type=int,required=True)
+    ap.add_argument("--out_dir",required=True); ap.add_argument("--hne_dir",required=True); ap.add_argument("--prototype_counts",default="2,3,4,5,6")
+    ap.add_argument("--fixed_shape",default="64,64,64"); ap.add_argument("--bbox_margin",type=int,default=4); ap.add_argument("--mask_axis_order",choices=["zyx","xyz"],default="zyx")
+    ap.add_argument("--epochs",type=int,default=60); ap.add_argument("--batch_size",type=int,default=2); ap.add_argument("--lr",type=float,default=1e-4)
+    ap.add_argument("--base_channels",type=int,default=16); ap.add_argument("--projection_dim",type=int,default=128); ap.add_argument("--temperature",type=float,default=0.15)
+    ap.add_argument("--seed",type=int,default=0); ap.add_argument("--device",default="cuda")
+    args=ap.parse_args()
+    import torch, torch.nn as nn, torch.nn.functional as F
+    from torch.utils.data import Dataset,DataLoader
+    random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
+    dev=torch.device(args.device if args.device=="cpu" or torch.cuda.is_available() else "cpu")
+    shape=tuple(map(int,args.fixed_shape.split(","))); ks=[int(x) for x in args.prototype_counts.split(",") if x]
+    man=read_csv(args.volume_manifest_csv); man=man[man.status.eq("ok")].copy(); man.patient_id=man.patient_id.astype(str).str.strip()
+    cv=read_csv(args.cv_manifest_csv); tr,va,te=split_fold(cv,args.fold); allids=sorted((tr|va|te)&set(man.patient_id))
+    hne=load_hne(args.hne_dir,allids); ids=[p for p in allids if p in hne]
+    if len(ids)<4: raise SystemExit(f"Too few H&E targets: {len(ids)}")
+    hdim=len(next(iter(hne.values()))); man=man[man.patient_id.isin(ids)].set_index("patient_id")
+    class DS(Dataset):
+        def __init__(self, ids): self.ids=list(ids)
+        def __len__(self): return len(self.ids)
+        def __getitem__(self,i):
+            pid=self.ids[i]; r=man.loc[pid]
+            pet=load_nii(Path(r.pet_path)); seg=load_nii(Path(r.seg_path))
+            z0=max(0,int(r.z_min)-args.bbox_margin); z1=int(r.z_max)+args.bbox_margin; y0=max(0,int(r.y_min)-args.bbox_margin); y1=int(r.y_max)+args.bbox_margin; x0=max(0,int(r.x_min)-args.bbox_margin); x1=int(r.x_max)+args.bbox_margin
+            sl=slc(z0,z1,y0,y1,x0,x1,args.mask_axis_order); x=pet[sl]; m=(seg[sl]==1).astype(np.float32)
+            if args.mask_axis_order=="xyz": x=np.transpose(x,(2,1,0)); m=np.transpose(m,(2,1,0))
+            x=robust_norm(x,m); x=torch.from_numpy(x[None,None]); m=torch.from_numpy(m[None,None])
+            x=F.interpolate(x,size=shape,mode="trilinear",align_corners=False)[0]; m=F.interpolate(m,size=shape,mode="nearest")[0]
+            return {"pid":pid,"x":x.float(),"mask":m.float(),"hne":torch.from_numpy(hne[pid])}
+    def coll(b): return {"pid":[x["pid"] for x in b],"x":torch.stack([x["x"] for x in b]),"mask":torch.stack([x["mask"] for x in b]),"hne":torch.stack([x["hne"] for x in b])}
+    trids=sorted(tr&set(ids)); vaids=sorted(va&set(ids)); teids=sorted(te&set(ids))
+    class Net(nn.Module):
+        def __init__(self,K):
+            super().__init__(); c=args.base_channels
+            self.enc=nn.Sequential(nn.Conv3d(1,c,3,padding=1),nn.GELU(),nn.Conv3d(c,c,3,stride=2,padding=1),nn.GELU(),nn.Conv3d(c,2*c,3,padding=1),nn.GELU(),nn.Conv3d(2*c,4*c,3,stride=2,padding=1),nn.GELU())
+            self.proto=nn.Conv3d(4*c,K,1); self.pet=nn.Linear(4*c,args.projection_dim); self.hne=nn.Linear(hdim,args.projection_dim)
+        def forward(self,x,m,h=None):
+            f=self.enc(x); md=F.interpolate(m,size=f.shape[-3:],mode="nearest"); logits=self.proto(f); q=torch.softmax(logits/args.temperature,1)*md
+            mass=q.flatten(2).sum(-1).clamp_min(1e-6); ff=f.flatten(2); qq=q.flatten(2)
+            proto=torch.einsum("bkn,bcn->bkc",qq,ff)/mass[...,None]; mn=mass/mass.sum(1,keepdim=True).clamp_min(1e-6)
+            hot=(proto*mn[...,None]).sum(1); glob=(f*md).flatten(2).sum(-1)/md.flatten(2).sum(-1).clamp_min(1e-6)
+            return {"zh":F.normalize(self.pet(hot),dim=-1),"zg":F.normalize(self.pet(glob),dim=-1),"zt":F.normalize(self.hne(h),dim=-1) if h is not None else None,"mass":mass,"q":q}
+    def nce(a,b):
+        log=a@b.T/args.temperature; t=torch.arange(a.shape[0],device=a.device); return .5*(F.cross_entropy(log,t)+F.cross_entropy(log.T,t))
+    def epoch(model,loader,opt=None):
+        model.train(opt is not None); vals=[]
+        for b in loader:
+            x=b["x"].to(dev); m=b["mask"].to(dev); h=b["hne"].to(dev)
+            o=model(x,m,h); loss=nce(o["zh"],o["zt"])
+            if opt: opt.zero_grad(); loss.backward(); opt.step()
+            vals.append(float(loss.detach().cpu()))
+        return float(np.mean(vals)) if vals else np.nan
+    out=Path(args.out_dir)/f"fold_{args.fold}"; (out/"checkpoints").mkdir(parents=True,exist_ok=True); (out/"embeddings").mkdir(exist_ok=True); (out/"hotspots").mkdir(exist_ok=True)
+    tr_loader=DataLoader(DS(trids),batch_size=args.batch_size,shuffle=True,collate_fn=coll); va_loader=DataLoader(DS(vaids),batch_size=args.batch_size,shuffle=False,collate_fn=coll)
+    rows=[]; best=None
+    for K in ks:
+        net=Net(K).to(dev); opt=torch.optim.AdamW(net.parameters(),lr=args.lr,weight_decay=1e-4); bestloss=1e9; beststate=None
+        for ep in range(1,args.epochs+1):
+            tl=epoch(net,tr_loader,opt); vl=epoch(net,va_loader,None); score=vl+0.015*K
+            if score<bestloss: bestloss=score; beststate={k:v.detach().cpu() for k,v in net.state_dict().items()}
+            if ep in [1,args.epochs] or ep%max(1,args.epochs//4)==0: print(f"K={K} ep={ep} train={tl:.4f} val={vl:.4f} score={score:.4f}")
+        torch.save({"state_dict":beststate,"K":K,"args":vars(args),"hne_dim":hdim},out/"checkpoints"/f"model_K{K}.pt"); rows.append({"K":K,"score":bestloss})
+        if best is None or bestloss<best[0]: best=(bestloss,K,beststate)
+    pd.DataFrame(rows).to_csv(out/"model_selection.csv",index=False); torch.save({"state_dict":best[2],"K":best[1],"args":vars(args),"hne_dim":hdim},out/"checkpoints"/"best_model.pt")
+    net=Net(best[1]).to(dev); net.load_state_dict({k:v.to(dev) for k,v in best[2].items()}); net.eval()
+    all_export=sorted(set(trids)|set(vaids)|set(teids)); loader=DataLoader(DS(all_export),batch_size=1,shuffle=False,collate_fn=coll)
+    pids=[]; zh=[]; zg=[]; spl=[]; hrows=[]; sm={p:"train" for p in trids}; sm.update({p:"val" for p in vaids}); sm.update({p:"test" for p in teids})
+    with torch.no_grad():
+        for b in loader:
+            o=net(b["x"].to(dev),b["mask"].to(dev),b["hne"].to(dev)); pid=b["pid"][0]; pids.append(pid); zh.append(o["zh"][0].cpu().numpy()); zg.append(o["zg"][0].cpu().numpy()); spl.append(sm.get(pid,"unknown"))
+            q=o["q"][0].cpu().numpy(); mass=o["mass"][0].cpu().numpy()
+            zz,yy,xx=np.indices(q.shape[1:])
+            for k in range(q.shape[0]):
+                w=q[k]; 
+                if w.sum()>0: hrows.append({"patient_id":pid,"fold":args.fold,"split":sm.get(pid,"unknown"),"method":"B3i_hotspot","prototype_id":k,"prototype_mass":float(mass[k]),"centroid_z_resized":float((zz*w).sum()/w.sum()),"centroid_y_resized":float((yy*w).sum()/w.sum()),"centroid_x_resized":float((xx*w).sum()/w.sum()),"selected_K":best[1]})
+    pids=np.array(pids); zh=np.stack(zh).astype("float32"); zg=np.stack(zg).astype("float32"); spl=np.array(spl)
+    np.savez_compressed(out/"embeddings"/"B3i_hotspot.npz",patient_ids=pids,pids=pids,embeddings=zh,z=zh,split=spl)
+    np.savez_compressed(out/"embeddings"/"B3i_global.npz",patient_ids=pids,pids=pids,embeddings=zg,z=zg,split=spl)
+    pd.DataFrame(hrows).to_csv(out/"hotspots"/"b3i_hotspot_assignments.csv",index=False)
+    print(f"[OK] B3i fold {args.fold} selected K={best[1]}")
+if __name__=="__main__": main()

@@ -1,0 +1,288 @@
+# B4 FOCUSED COMMAND SHEET
+# This companion file contains only the experimental B4 addition.
+# Run Sections 0-17 of the full B3/B4 runbook first to prepare base data, folds, B3 and shared validation inputs.
+
+================================================================================
+SECTION 18. EXPERIMENTAL B4 EXTENSION: CONCH-ANCHORED PET ADAPTATION
+================================================================================
+
+# ------------------------------------------------------------------------------
+# SCIENTIFIC ROLE OF B4
+# ------------------------------------------------------------------------------
+# B3 remains the preferred corrected embedding-space supervision method until
+# real held-out results establish superiority of B4. B4 is an additional
+# experiment testing whether the existing H&E-CONCH phenotype anchor can inform
+# PET hotspot learning more directly.
+#
+# B4a: PET images are rendered as three-channel orthogonal PET pseudo-RGB tiles;
+#      frozen CONCH features are extracted for PET and H&E; a PET adapter and
+#      attention pooler are fitted using paired TRAINING-FOLD patients only.
+#      B4a itself performs PET-only inference but still requires CONCH feature
+#      extraction at deployment.
+#
+# B4b: distils the fold-specific B4a PET hotspot evidence into the lightweight
+#      PET-only student that consumes the original PET embeddings used by B1-B3.
+#
+# CONCH LIMITATION:
+# CONCH is a histopathology vision-language foundation model, not a validated PET
+# encoder. B4 is therefore an experimental domain-transfer comparison. No
+# spatial PET-to-H&E correspondence or biopsy-target claim follows from B4.
+# ------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# 18.1 Additional B4 inputs and directory arrangement
+# ------------------------------------------------------------------------------
+# Required inputs beyond Sections 2-4:
+#   - Quantitative PET volumes in PET tile-coordinate space (preferably SUVbw).
+#   - PET coordinate CSV covering BOTH tumour and normal oesophagus tiles.
+#   - H&E tile image paths OR H&E-CONCH embeddings extracted with the identical
+#     CONCH embedding setting used for PET.
+#   - User-authorised official CONCH checkpoint (weights are not redistributed).
+#
+# Recommended B4 directories:
+# data/
+# ├── b4/
+# │   ├── pet_volume_manifest.csv
+# │   ├── hne_image_manifest.csv
+# │   ├── pet_conch_rgb/                    # generated PNGs
+# │   └── pet_conch_rgb_manifest.csv         # generated
+# └── tile_embeddings_json/
+#     ├── PET_CONCH/                         # generated CONCH PET vectors
+#     └── HNE_CONCH/                         # generated CONCH H&E vectors
+#
+# PET volume manifest format:
+# patient_id,pet_volume_path
+# SOG001,data/pet_suvbw/SOG001_pet.npy
+# SOG002,data/pet_suvbw/SOG002_pet.npy
+#
+# H&E tile image manifest format (labels are retained for provenance, but B4a
+# uses frozen H&E feature anchors at patient level):
+# patient_id,image_path,label
+# SOG001,data/hne_tiles/SOG001_tile_0001.png,proliferative
+# SOG001,data/hne_tiles/SOG001_tile_0002.png,suppression
+# ------------------------------------------------------------------------------
+
+mkdir -p data/b4 data/b4/pet_conch_rgb \
+  data/tile_embeddings_json/PET_CONCH data/tile_embeddings_json/HNE_CONCH
+cp examples/data/b4/pet_volume_manifest_template.csv data/b4/pet_volume_manifest.csv
+cp examples/data/b4/hne_image_manifest_template.csv data/b4/hne_image_manifest.csv
+# Edit the two CSVs to point to real local files before continuing.
+
+# ------------------------------------------------------------------------------
+# 18.2 Create PET coordinate file covering tumour plus normal oesophagus
+# ------------------------------------------------------------------------------
+# If this file was already created for hotspot visualisation/validation, reuse it.
+# Otherwise derive it from the combined PET JSON directory. Every tile is an input
+# candidate; tumour/normal masks are used later only as evaluation annotations.
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+src = Path('data/tile_embeddings_json/PET')
+out = Path('data/hotspot_validation/module1_tiles_oesophagus_all.csv')
+rows=[]
+for fp in sorted(src.glob('*.json')):
+    pid=fp.stem.replace('_tile_embeddings_pet','').replace('_tile_embeddings','')
+    for rec in json.loads(fp.read_text(encoding='utf-8')):
+        if 'coord' in rec and len(rec['coord']) == 3:
+            z,y,x=[int(v) for v in rec['coord']]
+            rows.append({'patient_id':pid,'z':z,'y':y,'x':x,'score':1.0})
+df=pd.DataFrame(rows).drop_duplicates(['patient_id','z','y','x'])
+if df.empty: raise SystemExit('No combined oesophageal PET tile coordinates found.')
+out.parent.mkdir(parents=True, exist_ok=True); df.to_csv(out,index=False)
+print(f'[OK] {len(df)} B4 PET coordinates for {df.patient_id.nunique()} patients -> {out}')
+PY
+
+# ------------------------------------------------------------------------------
+# 18.3 Preprocess quantitative PET regions into CONCH-compatible pseudo-RGB images
+# ------------------------------------------------------------------------------
+# Default PET pseudo-RGB encoding:
+#   red channel   = axial plane through PET tile centre
+#   green channel = coronal plane through PET tile centre
+#   blue channel  = sagittal plane through PET tile centre
+#
+# Each plane is cropped to 33x33 PET voxels, clipped using declared physical
+# SUVbw bounds [0,15], linearly scaled, and resized to 224x224 pixels. Do not
+# tune SUV clipping using held-out test folds.
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest data/b4/pet_volume_manifest.csv \
+  --tile_coords_csv data/hotspot_validation/module1_tiles_oesophagus_all.csv \
+  --out_dir data/b4/pet_conch_rgb \
+  --out_manifest_csv data/b4/pet_conch_rgb_manifest.csv \
+  --patch_size_voxels 33 --image_size 224 \
+  --suv_clip_min 0.0 --suv_clip_max 15.0 \
+  --volume_axis_order zyx
+
+cat data/b4/pet_conch_preprocessing_parameters.json
+head -n 5 data/b4/pet_conch_rgb_manifest.csv
+
+# ------------------------------------------------------------------------------
+# 18.4 Install official CONCH locally and provide authorised weights
+# ------------------------------------------------------------------------------
+# The repository intentionally does not bundle CONCH source or weights.
+# Obtain authorised checkpoint access from the official CONCH release, then:
+#
+# git clone https://github.com/mahmoodlab/CONCH.git external/CONCH
+# pip install -e external/CONCH
+# export CONCH_CKPT=/PATH/TO/CONCH/checkpoints/conch/pytorch_model.bin
+#
+# PET and H&E MUST be encoded using the same flags below. Projected normalised
+# contrastive features are recommended for B4 shared-anchor analysis.
+
+export CONCH_CKPT=/PATH/TO/CONCH/checkpoints/conch/pytorch_model.bin
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/pet_conch_rgb_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/PET_CONCH \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast --normalize --batch_size 32 --device "$DEVICE"
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/hne_image_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/HNE_CONCH \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast --normalize --batch_size 32 --device "$DEVICE"
+
+# The following metadata files must agree in proj_contrast and normalize mode:
+cat data/tile_embeddings_json/PET_CONCH/conch_embedding_extraction_metadata.json
+cat data/tile_embeddings_json/HNE_CONCH/conch_embedding_extraction_metadata.json
+
+# ------------------------------------------------------------------------------
+# 18.5 Configure and train B4a/B4b independently per outer fold
+# ------------------------------------------------------------------------------
+# Review and amend these explicit configs before the final run:
+#   configs/b4/distillation_b4a_conch_anchor.yaml
+#   configs/b4/distillation_b4b_conch_distilled.yaml
+#
+# Default B4a: d_conch_in=512, d_latent=32, adapter hidden=256, 250 epochs.
+# Default B4b: compact student d_model=32, 1000 epochs, original PET embeddings.
+# B4a latent dimension is intentionally 32 so B4b representation distillation
+# is dimensionally aligned with the compact PET student.
+
+cat configs/b4/distillation_b4a_conch_anchor.yaml
+cat configs/b4/distillation_b4b_conch_distilled.yaml
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b4a_config configs/b4/distillation_b4a_conch_anchor.yaml \
+  --b4b_config configs/b4/distillation_b4b_conch_distilled.yaml \
+  --out_dir configs/cv --results_root results/cv
+
+for FOLD in 1 2 3 4 5; do
+  echo "[RUN] B4a fold ${FOLD}: train-fold CONCH-anchored PET adapter"
+  python scripts/b4/train_b4a_conch_anchor.py --config "configs/cv/b4a_fold_${FOLD}.yaml"
+  echo "[RUN] B4b fold ${FOLD}: compact PET student distilled from B4a"
+  python scripts/b4/train_b4b_distilled_student.py --config "configs/cv/b4b_fold_${FOLD}.yaml"
+done
+
+# Required B4 outputs per fold:
+# results/cv/fold_<FOLD>/B4a/
+#   b4a_pet_conch_adapter.pt
+#   b4a_training_history.csv
+#   b4a_training_patients.csv
+#   b4a_metadata.json
+#   embeddings/B4a_hotspot.npz
+#   embeddings/B4a_global.npz
+# results/cv/fold_<FOLD>/B4b/
+#   student_pet_only.pt
+#   b4b_student_training_history.csv
+#   b4b_training_patients.csv
+#   b4b_metadata.json
+#   embeddings/B4b_hotspot.npz
+#   embeddings/B4b_global.npz
+
+# ------------------------------------------------------------------------------
+# 18.6 Audit train-only fitting for B4a and B4b
+# ------------------------------------------------------------------------------
+
+python - <<'PY'
+import pandas as pd
+for fold in range(1,6):
+    cv=pd.read_csv(f'data/splits/cv5_seed0/fold_{fold}.csv')
+    test=set(cv.loc[cv.split=='test','patient_id'].astype(str))
+    for method, fname in [('B4a','b4a_training_patients.csv'),('B4b','b4b_training_patients.csv')]:
+        trained=set(pd.read_csv(f'results/cv/fold_{fold}/{method}/{fname}')['patient_id'].astype(str))
+        leaked=test & trained
+        assert not leaked, f'{method} fold {fold} test leakage: {sorted(leaked)}'
+        print(f'[OK] {method} fold {fold}: no held-out test patients fitted')
+PY
+
+# ------------------------------------------------------------------------------
+# 18.7 Compare B4a and B4b against B3, ablations and literature comparators
+# ------------------------------------------------------------------------------
+# B3 is retained as the declared reference until B4 is supported by real
+# held-out results; B4a and B4b are prospective experimental comparisons.
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B4a_hotspot=results/cv/fold_{fold}/B4a/embeddings/B4a_hotspot.npz' \
+  --method 'B4b_hotspot=results/cv/fold_{fold}/B4b/embeddings/B4b_hotspot.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'PET_radiomics=results/cv/fold_{fold}/embeddings/PET_radiomics.npz' \
+  --method 'Mahbod_ResNet50_PET_MIP=results/embeddings/Mahbod_ResNet50_PET_MIP.npz' \
+  --method 'Mahbod_DenseNet121_PET_MIP=results/embeddings/Mahbod_DenseNet121_PET_MIP.npz' \
+  --fitted_methods B3_hotspot,B4a_hotspot,B4b_hotspot,B2_hotspot,B1_hotspot,PET_radiomics \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 --reference_method B3_hotspot \
+  --min_subgroup_queries 10 --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/cv5_benchmark_b3_b4
+
+# After seeing results, an explicitly secondary comparison may set B4a or B4b
+# as --reference_method; do not revise the primary reference post hoc.
+
+# ------------------------------------------------------------------------------
+# 18.8 Export B4a/B4b hotspot validation and compare to B3
+# ------------------------------------------------------------------------------
+# B4a has its own exporter because it runs on PET-CONCH inputs. B4b uses the
+# standard compact-student exporter because its checkpoint is compatible with
+# the original PET-only student architecture.
+
+python scripts/b4/export_b4a_hotspot_validation_cv.py \
+  --checkpoint_template 'results/cv/fold_{fold}/B4a/b4a_pet_conch_adapter.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_conch_json_folder data/tile_embeddings_json/PET_CONCH \
+  --out_dir results/hotspot_validation/representations \
+  --method_name B4a --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 --device "$DEVICE" --seed 0
+
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B4b=configs/cv/b4b_fold_{fold}.yaml::results/cv/fold_{fold}/B4b/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_json_folder data/tile_embeddings_json/PET \
+  --out_dir results/hotspot_validation/representations \
+  --fractions 0.05,0.10,0.20,0.30 --random_repeats 100 \
+  --input_scope all --candidate_scope all --device "$DEVICE" --seed 0
+
+# B3 representations must already have been exported in Section 14-15 above.
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B3,B4a,B4b \
+  --representations_dir results/hotspot_validation/representations \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 --reference_method B3 --min_region_tiles 2 \
+  --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/hotspot_validation/evaluation_b3_b4
+
+# Interpretation:
+#   - B4a > B3 tests benefit of CONCH-anchored PET feature transfer.
+#   - B4b approximately equal to B4a indicates compact distillation retains B4a evidence.
+#   - High-attention deletion > random deletion supports retrieval faithfulness.
+#   - Tumour > clean-normal attention enrichment supports anatomical plausibility.
+#   - Independent H&E concordance supports non-spatial pathology association.
+#   - None establishes direct microscopic or biopsy-target localisation.
+
+================================================================================
+END OF B4 EXTENSION
+================================================================================

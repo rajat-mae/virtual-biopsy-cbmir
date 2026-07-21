@@ -1,0 +1,151 @@
+================================================================================
+PATCH v1.0.3: NATIVE-ALIGNED HOTSPOT PLOTTER
+================================================================================
+
+This fixes the actual issue now visible in your figures.
+
+WHAT WAS WRONG
+--------------
+The PET panel is in native NIfTI coordinates, while the hotspot/JSON coordinates
+are local tile-grid coordinates. This is why:
+
+  PET panel x-range looked native, e.g. 86-92
+  JSON-grid plot x-range looked local, e.g. -3 to 8
+
+The colour labels were correct relative to the JSON grid, but the JSON grid was
+not shifted into the native PET frame.
+
+FIX
+---
+Estimate translation:
+
+  shift_zyx = centre(native PET bbox) - centre(JSON bbox)
+
+Then apply this same shift to all saved hotspot labels before plotting.
+
+================================================================================
+1. INSTALL
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_native_aligned_hotspot_plotter_v103.zip"
+
+cp scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+   scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py.before_v103 || true
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RERUN FOR ALL PATIENTS
+================================================================================
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_native_aligned"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+3. DEBUG SOG030
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_debug" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+4. VERIFY THE DIAGNOSIS
+================================================================================
+
+python - <<'PY'
+import os
+from pathlib import Path
+import pandas as pd
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+align = pd.read_csv(out / "coordinate_alignment_audit.csv")
+coord = pd.read_csv(out / "legacy_native_hotspot_coordinate_overlap_audit.csv")
+
+print("\nFigure audit:")
+print(fig[["patient_id", "status", "shift_zyx", "n_topk_label_rows", "n_topk_tiles_painted"]].head(20).to_string(index=False))
+
+print("\nCoordinate alignment audit:")
+print(align[["patient_id", "shift_zyx", "json_bbox_min_zyx", "json_bbox_max_zyx", "pet_bbox_min_zyx", "pet_bbox_max_zyx", "n_shifted_json_tiles_with_nonzero_pet", "mean_shifted_json_sampled_pet"]].head(20).to_string(index=False))
+
+print("\nCoordinate audit:")
+print(coord[["patient_id", "method", "hotspot_rank", "z_local", "y_local", "x_local", "z_native", "y_native", "x_native", "phenotype_label"]].head(40).to_string(index=False))
+
+assert (fig["status"] == "plotted").any()
+assert (fig["n_topk_tiles_painted"] > 0).any()
+
+print("\n[OK] Native-aligned plotter painted shifted hotspot labels over native PET.")
+PY
+
+================================================================================
+5. MANUAL OFFSET OVERRIDE
+================================================================================
+
+If SOG030 still looks slightly shifted, inspect coordinate_alignment_audit.csv
+and pass a manual offset:
+
+  --coord_offset_zyx dz,dy,dx
+
+Example:
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR/SOG030_manual_offset" \
+  --patient_ids SOG030 \
+  --methods B1,B2,B3 \
+  --top_k 30 \
+  --tile_size 5 \
+  --volume_axis_order zyx \
+  --coord_offset_zyx 1,2,89 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+END
+================================================================================

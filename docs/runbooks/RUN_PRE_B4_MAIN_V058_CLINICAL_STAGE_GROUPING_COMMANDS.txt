@@ -1,0 +1,166 @@
+================================================================================
+PATCH V0.5.8: GROUPED CLINICAL STAGE FOR FIVE-FOLD PRE-B4 ANALYSIS
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHY THE ERROR OCCURRED
+----------------------
+The prior command already used only Clinical_Stage for stratification:
+
+    --stratify-cols Clinical_Stage
+
+The error means one of the RAW stage categories has fewer than five complete-
+case patients. Variables listed under --audit-cols do not drive the split.
+
+CLINICALLY JUSTIFIED SOLUTION
+-----------------------------
+For the new clean pre-B4 study, derive a grouped endpoint before splitting:
+
+    Stage I + Stage II  -> I/II
+    Stage III           -> III
+    Stage IV            -> IV
+
+The original Clinical_Stage field is retained for audit. The new field:
+
+    Clinical_Stage_Grouped
+
+is used for:
+    - cross-validation stratification;
+    - primary stage-based retrieval evaluation;
+    - stage subgroup analysis.
+
+================================================================================
+1. INSTALL THE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_main_stage_grouping_patch_v058.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+python -m py_compile scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+python scripts/run_pre_b4_main.py --help | grep -E 'stage-grouping|stage-source-col|stage-grouped-col'
+
+================================================================================
+2. OPTIONAL: VIEW RAW STAGE COUNTS FROM THE FAILED PARTIAL RUN
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+path = Path("data/pre_b4_common_cohort_seed0/clinical_labels_common.csv")
+if path.exists():
+    df = pd.read_csv(path)
+    print(df["Clinical_Stage"].value_counts(dropna=False).to_string())
+else:
+    print("[INFO] No prior partial cohort file remains; proceed to restart.")
+PY
+
+================================================================================
+3. CLEAN SMOKE TEST USING GROUPED CLINICAL STAGE
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --stage-grouping oesophageal_3group \
+  --stage-source-col Clinical_Stage \
+  --stage-grouped-col Clinical_Stage_Grouped \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --stratify-cols Clinical_Stage_Grouped \
+  --audit-cols Clinical_Stage,Clinical_Stage_Grouped,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage_Grouped,Survival \
+  --subgroup-cols Sex,Clinical_Stage_Grouped,Treatment_Group \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+cat data/pre_b4_common_cohort_seed0/complete_case_cohort_summary.json
+cat data/pre_b4_common_cohort_seed0/stratification_counts_Clinical_Stage_Grouped.csv
+cat data/pre_b4_common_cohort_seed0/original_clinical_stage_counts_for_audit.csv
+
+================================================================================
+4. COMPLETE PRE-B4 RUN AFTER THE SMOKE TEST PASSES
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --stage-grouping oesophageal_3group \
+  --stage-source-col Clinical_Stage \
+  --stage-grouped-col Clinical_Stage_Grouped \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --stratify-cols Clinical_Stage_Grouped \
+  --audit-cols Clinical_Stage,Clinical_Stage_Grouped,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage_Grouped,Survival \
+  --subgroup-cols Sex,Clinical_Stage_Grouped,Treatment_Group \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+5. IF I/II, III, IV GROUPING STILL CONTAINS A CATEGORY WITH FEWER THAN 5 CASES
+================================================================================
+
+The script will stop before generating folds. At that point, a five-fold
+stage-stratified analysis cannot be supported with the three-stage grouping.
+
+Two defensible alternatives are:
+
+A. Reduce folds to three if every grouped stage contains at least three cases:
+
+    --n-splits 3
+
+B. Use the binary grouping only if clinically appropriate for the intended
+   endpoint:
+
+    --stage-grouping nonmetastatic_vs_metastatic
+    --stratify-cols Clinical_Stage_Grouped
+    --label-cols Clinical_Stage_Grouped,Survival
+
+Option B changes the retrieval endpoint to metastatic-status similarity rather
+than three-level clinical-stage similarity and must be reported accordingly.
+
+================================================================================
+REPORTING LANGUAGE
+================================================================================
+
+"Following complete-case harmonisation of PET, pathology and validation inputs,
+clinical stage was prespecified as a three-level grouped variable (stage I/II,
+stage III and stage IV) to support patient-level five-fold stratification. The
+original stage values were retained for audit, while the grouped stage endpoint
+was used for stage-based retrieval evaluation."
+
+================================================================================
+END
+================================================================================

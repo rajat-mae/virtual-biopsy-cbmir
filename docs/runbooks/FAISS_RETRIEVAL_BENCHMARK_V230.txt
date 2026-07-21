@@ -1,0 +1,115 @@
+# FAISS retrieval benchmark v2.3.0
+
+Installs a FAISS-based common-cohort benchmark. The database is train+val and the queries are test cases for every fold.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_faiss_retrieval_benchmark_v230.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/benchmark/run_common_cohort_retrieval_benchmark_faiss.py
+```
+
+Check FAISS:
+
+```bash
+python - <<'PY'
+import faiss
+print('FAISS OK')
+PY
+```
+
+If FAISS is missing:
+
+```bash
+conda install -c pytorch faiss-cpu
+# or
+pip install faiss-cpu
+```
+
+## Run: DINO-HVox reference
+
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_faiss.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --query-split test \
+  --db-splits train,val \
+  --ks 1,3,5,7,10 \
+  --faiss-metric cosine \
+  --reference-method B3iTS_HVox_DINO_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox_dino"
+```
+
+## Run: unsupervised B2-DINO reference
+
+Use this after `results/$STUDY_TAG/internal_cv_b2_dino_unsup` exists.
+
+```bash
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_faiss.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --query-split test \
+  --db-splits train,val \
+  --ks 1,3,5,7,10 \
+  --faiss-metric cosine \
+  --reference-method B2_DINO_UNSUP_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox_dino_unsup"
+```
+
+## Outputs
+
+```text
+included_methods.json
+skipped_methods_missing_files.csv
+common_cohort_audit_by_fold.csv
+skipped_patients_long.csv
+benchmark/query_level_metrics.csv
+benchmark/fold_metrics_summary.csv
+benchmark/subgroup_metrics_summary.csv
+benchmark/pairwise_permutation_vs_reference.csv
+```
+
+## Summary tables
+
+```bash
+export BENCH_ROOT="results/$STUDY_TAG/benchmark_faiss_common_b1b2b3_external_hvox_dino"
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/fold_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 3
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/subgroup_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/subgroup_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 5
+```

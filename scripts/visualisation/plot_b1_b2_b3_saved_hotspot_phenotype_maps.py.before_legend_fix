@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+import argparse, json, re
+from pathlib import Path
+import numpy as np, pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+
+COLORS={'Tumour Aggressiveness':'#ff7f0e','Tumor Aggressiveness':'#ff7f0e','Aggressiveness':'#ff7f0e','Tumour Instability':'#1976d2','Tumor Instability':'#1976d2','Instability':'#1976d2','Tumour Suppression':'#2ca02c','Tumor Suppression':'#2ca02c','Suppression':'#2ca02c','0':'#2ca02c','1':'#1976d2','2':'#ff7f0e'}
+IDLAB={0:'Tumour Suppression',1:'Tumour Instability',2:'Tumour Aggressiveness'}
+
+def read_csv(p):
+    last=None
+    for enc in ['utf-8','cp1252','latin1']:
+        try: return pd.read_csv(p,encoding=enc)
+        except UnicodeDecodeError as e: last=e
+    raise last or RuntimeError(p)
+
+def lst(s): return [x.strip() for x in str(s).split(',') if x.strip()]
+def nk(x):
+    vals=re.findall(r'\d+',str(x).strip())
+    return str(int(vals[-1])) if vals and vals[-1].strip('0') else ('0' if vals else '')
+def fcol(df,names,req=True):
+    for n in names:
+        if n in df.columns: return n
+    low={c.lower():c for c in df.columns}
+    for n in names:
+        if n.lower() in low: return low[n.lower()]
+    if req: raise SystemExit(f'[FAIL] missing any of {names}; columns={list(df.columns)}')
+    return None
+
+def drives(items):
+    out={}
+    for it in items:
+        if '=' in it:
+            a,b=it.split('=',1); out[a.strip().rstrip(':').upper()]=Path(b.strip())
+    return out
+
+def mappath(x,dm):
+    s=str(x).strip(); p=Path(s)
+    if p.exists(): return p
+    m=re.match(r'^([A-Za-z]):[\\/](.*)$',s)
+    if m:
+        d=m.group(1).upper(); tail=m.group(2).replace('\\','/')
+        return dm.get(d,Path(f'/mnt/{d.lower()}'))/tail
+    return p
+
+def loadvol(p):
+    import nibabel as nib
+    return np.asarray(nib.load(str(p)).get_fdata(),dtype=np.float32)
+
+def volpts(arr,thr,order,maxvox):
+    mask=np.isfinite(arr) & ((arr>thr) if thr is not None else (arr!=0))
+    if not np.any(mask): mask=np.isfinite(arr)&(arr!=0)
+    ind=np.argwhere(mask)
+    if len(ind)==0: return np.zeros((0,3),int),np.zeros(0,np.float32)
+    vals=arr[tuple(ind.T)]
+    if maxvox and len(ind)>maxvox:
+        keep=np.argsort(-vals)[:maxvox]; ind=ind[keep]; vals=vals[keep]
+    xyz=ind[:,[0,1,2]] if order=='xyz' else ind[:,[2,1,0]]
+    return xyz.astype(int), vals.astype(np.float32)
+
+def norm(v):
+    v=np.asarray(v,np.float32)
+    if v.size==0: return v
+    lo,hi=float(np.nanmin(v)),float(np.nanmax(v))
+    return np.ones_like(v) if hi-lo<1e-12 else (v-lo)/(hi-lo)
+
+def json_coords(folder,pid):
+    folder=Path(folder); key=nk(pid)
+    cands=[folder/f'{pid}_tile_embeddings.json',folder/f'{pid}.json']
+    if key: cands += [folder/f'{key}_tile_embeddings.json',folder/f'SOG{int(key):03d}_tile_embeddings.json',folder/f'SOG{key}_tile_embeddings.json']
+    path=next((p for p in cands if p.exists()),None)
+    if path is None:
+        for p in folder.glob('*.json'):
+            if nk(p.name)==key: path=p; break
+    if path is None: return set()
+    try: obj=json.loads(path.read_text())
+    except Exception: return set()
+    coords=set()
+    if isinstance(obj,list):
+        for r in obj:
+            if isinstance(r,dict) and isinstance(r.get('coord'),(list,tuple)) and len(r['coord'])>=3:
+                z,y,x=r['coord'][:3]; coords.add((int(z),int(y),int(x)))
+    return coords
+
+def block(z,y,x,ts,mode,shape,order):
+    if mode=='center': z,y,x=z-ts//2,y-ts//2,x-ts//2
+    pts=[]
+    for zz in range(z,z+ts):
+      for yy in range(y,y+ts):
+        for xx in range(x,x+ts):
+          if shape is not None:
+            ai=(xx,yy,zz) if order=='xyz' else (zz,yy,xx)
+            if min(ai)<0 or ai[0]>=shape[0] or ai[1]>=shape[1] or ai[2]>=shape[2]: continue
+          pts.append((xx,yy,zz))
+    return np.asarray(pts,dtype=int) if pts else np.zeros((0,3),int)
+
+def rowlabel(r):
+    for c in ['phenotype_label','inferred_label','predicted_label','tile_label','top_pet_tile_subtype','label']:
+        if c in r.index and pd.notna(r[c]) and str(r[c]).strip(): return str(r[c]).strip()
+    for c in ['phenotype_id','predicted_class','class_id','subtype_id']:
+        if c in r.index and pd.notna(r[c]):
+            try: return IDLAB.get(int(r[c]),str(int(r[c])))
+            except Exception: return str(r[c])
+    return 'Unknown'
+
+def color(lab):
+    if lab in COLORS: return COLORS[lab]
+    s=str(lab).lower()
+    if 'aggress' in s: return COLORS['Tumour Aggressiveness']
+    if 'instab' in s: return COLORS['Tumour Instability']
+    if 'supp' in s: return COLORS['Tumour Suppression']
+    return '#9467bd'
+
+def bar(ax,xyz,colors,alpha=1.0):
+    if xyz.size==0: return
+    ax.bar3d(xyz[:,0],xyz[:,1],xyz[:,2],1,1,1,color=colors,alpha=alpha,edgecolor='none',linewidth=0,shade=False,zsort='average')
+
+def equal(ax,xyz):
+    if xyz.size==0: return
+    mn=xyz.min(0).astype(float); mx=xyz.max(0).astype(float)+1; cen=(mn+mx)/2; span=max(float((mx-mn).max()),1.0); h=span/2
+    ax.set_xlim(cen[0]-h,cen[0]+h); ax.set_ylim(cen[1]-h,cen[1]+h); ax.set_zlim(cen[2]-h,cen[2]+h)
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--hotspot_labels_csv','--attention_csv',dest='hotspot_labels_csv',required=True)
+    ap.add_argument('--pet_json_folder',required=True); ap.add_argument('--source_pet_manifest_csv',required=True); ap.add_argument('--out_dir',required=True)
+    ap.add_argument('--patient_ids',default=''); ap.add_argument('--methods',default='B1,B2,B3'); ap.add_argument('--folds',default=''); ap.add_argument('--top_k',type=int,default=30)
+    ap.add_argument('--tile_size',type=int,default=5); ap.add_argument('--coord_mode',choices=['start','center'],default='start')
+    ap.add_argument('--pet_mask_mode',choices=['threshold','nonzero'],default='threshold'); ap.add_argument('--lesion_threshold',type=float,default=0.05)
+    ap.add_argument('--volume_axis_order',choices=['xyz','zyx'],default='xyz'); ap.add_argument('--windows_drive_map',action='append',default=[])
+    ap.add_argument('--duplicate_patient_policy',choices=['skip','first','error'],default='skip'); ap.add_argument('--max_context_voxels',type=int,default=30000)
+    ap.add_argument('--view_elev',type=float,default=24); ap.add_argument('--view_azim',type=float,default=-58); ap.add_argument('--title_context',default='')
+    args=ap.parse_args()
+    labels=read_csv(args.hotspot_labels_csv)
+    pidc=fcol(labels,['patient_id','pid']); zc=fcol(labels,['z','coord_z','pet_z']); yc=fcol(labels,['y','coord_y','pet_y']); xc=fcol(labels,['x','coord_x','pet_x'])
+    mc=fcol(labels,['method'],False) or 'method'; fc=fcol(labels,['fold'],False); rc=fcol(labels,['hotspot_rank','rank','attention_rank'],False) or 'hotspot_rank'
+    labels[pidc]=labels[pidc].astype(str).str.strip()
+    if mc not in labels.columns: labels[mc]='B3'
+    labels[mc]=labels[mc].astype(str).str.upper().str.strip()
+    if rc not in labels.columns: labels[rc]=labels.groupby([pidc,mc]).cumcount()+1
+    methods=[m.upper() for m in lst(args.methods)]
+    labels=labels[labels[mc].isin(methods)].copy()
+    if args.folds and fc: labels=labels[labels[fc].astype(int).isin({int(x) for x in lst(args.folds)})].copy()
+    labels[rc]=pd.to_numeric(labels[rc],errors='coerce').fillna(999999).astype(int)
+    labels=labels.sort_values([pidc,mc,rc]).groupby([pidc,mc],as_index=False).head(args.top_k)
+    man=read_csv(args.source_pet_manifest_csv); mpid=fcol(man,['patient_id','pid']); petc=fcol(man,['pet_path','PET_path','image_path','nii_path','pet_nii','pet'])
+    man[mpid]=man[mpid].astype(str).str.strip()
+    dup=man[man[mpid].duplicated(keep=False)]
+    if not dup.empty:
+        if args.duplicate_patient_policy=='error': raise SystemExit('[FAIL] duplicate patient IDs in source manifest')
+        if args.duplicate_patient_policy=='skip': man=man[~man[mpid].isin(set(dup[mpid]))].copy()
+        else: man=man.drop_duplicates(mpid,keep='first')
+    out=Path(args.out_dir); out.mkdir(parents=True,exist_ok=True); dm=drives(args.windows_drive_map)
+    pids=lst(args.patient_ids) if args.patient_ids else sorted(labels[pidc].unique())
+    fig_audit=[]; overlap=[]; comp=[]
+    for pid in pids:
+        lab=labels[labels[pidc].astype(str)==str(pid)].copy()
+        if lab.empty: fig_audit.append({'patient_id':pid,'status':'no_hotspot_labels'}); continue
+        hit=man[man[mpid].astype(str)==str(pid)]
+        if hit.empty: hit=man[man[mpid].map(nk)==nk(pid)]
+        if len(hit)!=1: fig_audit.append({'patient_id':pid,'status':f'manifest_match_count_{len(hit)}'}); continue
+        pet=mappath(hit.iloc[0][petc],dm)
+        if not pet.exists(): fig_audit.append({'patient_id':pid,'status':'pet_missing','pet_path':str(pet)}); continue
+        try: arr=loadvol(pet)
+        except Exception as e: fig_audit.append({'patient_id':pid,'status':'pet_load_failed','message':str(e)}); continue
+        thr=args.lesion_threshold if args.pet_mask_mode=='threshold' else None
+        petxyz,petvals=volpts(arr,thr,args.volume_axis_order,args.max_context_voxels)
+        jcoords=json_coords(Path(args.pet_json_folder),pid)
+        allxyz=[petxyz] if petxyz.size else []; per_method={}; legend={}
+        for method in methods:
+            mdf=lab[lab[mc]==method].sort_values(rc).head(args.top_k).copy(); per_method[method]=mdf
+            json_hits=0
+            for _,r in mdf.iterrows():
+                z,y,x=int(r[zc]),int(r[yc]),int(r[xc]); labstr=rowlabel(r)
+                if (z,y,x) in jcoords: json_hits+=1
+                b=block(z,y,x,args.tile_size,args.coord_mode,arr.shape,args.volume_axis_order)
+                if b.size: allxyz.append(b)
+                overlap.append({'patient_id':pid,'method':method,'hotspot_rank':int(r[rc]),'z':z,'y':y,'x':x,'coord_in_pet_json':bool((z,y,x) in jcoords),'n_voxels_painted_from_tile':int(len(b)),'phenotype_label':labstr})
+            vc=mdf.apply(rowlabel,axis=1).value_counts(dropna=False)
+            for k,v in vc.items(): comp.append({'patient_id':pid,'method':method,'phenotype_label':k,'n_topk_tiles':int(v),'n_json_coordinate_hits':int(json_hits),'n_topk_rows':int(len(mdf))})
+        if not allxyz: fig_audit.append({'patient_id':pid,'status':'no_voxels'}); continue
+        axes_xyz=np.vstack([a for a in allxyz if a.size])
+        ncols=1+len(methods); fig=plt.figure(figsize=(5.2*ncols,5.0),dpi=180)
+        foldtxt=''; folds=[]
+        if fc and fc in lab.columns:
+            folds=sorted(lab[fc].dropna().astype(int).unique().tolist())
+            if len(folds)==1: foldtxt=f' | held-out fold {folds[0]}'
+        fig.suptitle(f'{pid}{foldtxt} | top-{args.top_k} saved PET hotspot phenotypes',fontsize=13,fontweight='bold')
+        ax=fig.add_subplot(1,ncols,1,projection='3d'); ax.set_title('PET lesion\n(original voxel values)',fontsize=10)
+        if petxyz.size:
+            cmap=plt.get_cmap('hot'); bar(ax,petxyz,cmap(norm(petvals)),0.96); sm=plt.cm.ScalarMappable(cmap=cmap); sm.set_array(petvals); cb=fig.colorbar(sm,ax=ax,fraction=.045,pad=.02); cb.set_label('PET intensity',fontsize=8); cb.ax.tick_params(labelsize=7)
+        ax.set_xlabel('X',fontsize=8); ax.set_ylabel('Y',fontsize=8); ax.set_zlabel('Z',fontsize=8); ax.view_init(args.view_elev,args.view_azim); equal(ax,axes_xyz)
+        painted_total=0; label_rows=0
+        for i,method in enumerate(methods,start=2):
+            ax=fig.add_subplot(1,ncols,i,projection='3d'); ax.set_title({'B1':'B1: distilled baseline','B2':'B2: raw-space pseudo-label','B3':'B3: aligned pseudo-label'}.get(method,method),fontsize=10)
+            if petxyz.size: bar(ax,petxyz,'#d9d9d9',0.12)
+            mdf=per_method.get(method,pd.DataFrame())
+            for _,r in mdf.sort_values(rc).iterrows():
+                z,y,x=int(r[zc]),int(r[yc]),int(r[xc]); labstr=rowlabel(r); legend[labstr]=color(labstr)
+                b=block(z,y,x,args.tile_size,args.coord_mode,arr.shape,args.volume_axis_order)
+                if b.size:
+                    bar(ax,b,color(labstr),0.98); painted_total += len(b); label_rows += 1
+            ax.set_xlabel('X',fontsize=8); ax.set_ylabel('Y',fontsize=8); ax.set_zlabel('Z',fontsize=8); ax.view_init(args.view_elev,args.view_azim); equal(ax,axes_xyz)
+        if legend:
+            fig.legend([Patch(facecolor=c,edgecolor='none',label=l) for l,c in legend.items()], loc='upper right', bbox_to_anchor=(.985,.88), title='Inferred labels', fontsize=8, title_fontsize=8)
+        fig.text(.01,.02,'PET silhouette follows the working native-index display; colours show saved PET-only phenotype labels at JSON-validated tile coordinates.',ha='left',fontsize=8)
+        fig.tight_layout(rect=[0,.04,.985,.93])
+        fpart=f'_fold{folds[0]}' if len(folds)==1 else ''
+        png=out/f'{pid}{fpart}_{"_".join(methods)}_native_pet_hotspots_top{args.top_k}.png'; pdf=png.with_suffix('.pdf')
+        fig.savefig(png,dpi=300,bbox_inches='tight'); fig.savefig(pdf,bbox_inches='tight'); plt.close(fig)
+        fig_audit.append({'patient_id':pid,'status':'plotted','pet_path':str(pet),'n_pet_context_voxels':int(len(petxyz)),'n_topk_label_rows':int(label_rows),'n_unique_hotspot_voxels_painted':int(painted_total),'png':str(png),'pdf':str(pdf)})
+    pd.DataFrame(fig_audit).to_csv(out/'legacy_native_hotspot_figure_audit.csv',index=False)
+    pd.DataFrame(overlap).to_csv(out/'legacy_native_hotspot_coordinate_overlap_audit.csv',index=False)
+    pd.DataFrame(comp).to_csv(out/'legacy_native_hotspot_phenotype_composition.csv',index=False)
+    plotted=[r for r in fig_audit if r.get('status')=='plotted']
+    if not plotted: raise SystemExit(f'[FAIL] No figures plotted. Review {out/"legacy_native_hotspot_figure_audit.csv"}')
+    print(f'[OK] Plotted {len(plotted)} patient figure(s) to {out}')
+    print(f'[OK] Figure audit: {out/"legacy_native_hotspot_figure_audit.csv"}')
+    print(f'[OK] Coordinate overlap audit: {out/"legacy_native_hotspot_coordinate_overlap_audit.csv"}')
+    print(f'[OK] Phenotype composition: {out/"legacy_native_hotspot_phenotype_composition.csv"}')
+if __name__=='__main__': main()

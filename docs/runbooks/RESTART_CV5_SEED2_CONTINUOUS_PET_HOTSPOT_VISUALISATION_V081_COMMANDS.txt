@@ -1,0 +1,467 @@
+================================================================================
+RESTART B1/B2/B3 HOTSPOT VISUALISATION FROM SCRATCH: FIVE-FOLD SEED-2 V0.8.1
+Final PET display: continuous lesion PET voxels within PET-JSON-defined blocks
+================================================================================
+
+STUDY CORRECTION
+----------------
+Your exported hotspot-label data contain folds 1,2,3,4,5. The active
+visualisation study must therefore be labelled as:
+
+    pre_b4_common_cohort_cv5_seed2
+
+The earlier folder named:
+    pre_b4_common_cohort_cv3_seed2
+
+contains five-fold outputs and should be retained only as the source/provenance
+location until the CV5-labelled outputs are successfully regenerated.
+
+PET IMAGE CORRECTION
+--------------------
+You confirmed that the files:
+
+    data/PET_image_mask/Non_Masked_Zero_<id>.nii
+
+contain zero values outside the lesion and continuous original lesion PET values
+inside the lesion. Therefore, these files are appropriate for the PET signal
+panel when used correctly.
+
+The final figure does NOT:
+  - display complete 5x5x5 blocks including zero background;
+  - average PET values to one value per tile;
+  - use segmentation labels;
+  - rematch PET with H&E.
+
+The final figure DOES:
+  - use PET JSON coordinates to define eligible model-input blocks;
+  - retain only non-zero continuous PET voxels within those blocks;
+  - show original PET voxel values in the PET panel;
+  - colour saved B1/B2/B3 inferred phenotype regions on the same PET voxels.
+
+================================================================================
+1. INSTALL THE FINAL VISUALISATION PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_continuous_pet_json_covered_hotspot_visualisation_patch_v081.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py
+
+python -m py_compile \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py
+
+================================================================================
+2. DEFINE SOURCE RUN AND CORRECTED CV5 VISUALISATION OUTPUTS
+================================================================================
+
+# Existing model/results folder that was incorrectly named CV3 but contains CV5 folds.
+export SOURCE_RUN_TAG="pre_b4_common_cohort_cv3_seed2"
+export SOURCE_RESULTS_ROOT="results/$SOURCE_RUN_TAG"
+
+# Correct output tag for all regenerated visualisation products.
+export STUDY_TAG="pre_b4_common_cohort_cv5_seed2"
+export RESULTS_ROOT="results/$STUDY_TAG"
+
+export PET_IMAGE_DIR="data/PET_image_mask"
+export PET_SOURCE_MANIFEST_DIR="data/source_manifests/pet_original_values_cv5_seed2"
+export HOTSPOT_EXPORT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels"
+export OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_continuous_pet_json_covered_hotspots"
+
+mkdir -p "$RESULTS_ROOT/visualisations" "$PET_SOURCE_MANIFEST_DIR"
+
+================================================================================
+3. LOCATE FIVE-FOLD CONFIGURATION AND CHECKPOINT ROOTS
+================================================================================
+
+# Search for a configuration folder containing fold 5.
+if [ -f "configs/$SOURCE_RUN_TAG/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/$SOURCE_RUN_TAG/cv"
+elif [ -f "configs/$STUDY_TAG/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+elif [ -f "configs/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/cv"
+else
+  echo "[FAIL] Could not find a five-fold B3 configuration."
+  find configs -type f -name "b3_fold_*.yaml" | sort
+  exit 1
+fi
+
+echo "[INFO] CONFIG_ROOT=$CONFIG_ROOT"
+
+# Locate checkpoint path convention.
+if [ -f "$SOURCE_RESULTS_ROOT/internal_cv/fold_5/B3/student_pet_only.pt" ]; then
+  export CHECKPOINT_TEMPLATE="$SOURCE_RESULTS_ROOT/internal_cv/fold_{fold}/{method}/student_pet_only.pt"
+elif [ -f "$SOURCE_RESULTS_ROOT/cv/fold_5/B3/student_pet_only.pt" ]; then
+  export CHECKPOINT_TEMPLATE="$SOURCE_RESULTS_ROOT/cv/fold_{fold}/{method}/student_pet_only.pt"
+else
+  echo "[FAIL] Could not find fold-5 student checkpoint under expected roots."
+  find "$SOURCE_RESULTS_ROOT" -type f -name "student_pet_only.pt" | sort
+  exit 1
+fi
+
+echo "[INFO] CHECKPOINT_TEMPLATE=$CHECKPOINT_TEMPLATE"
+
+for METHOD in B1 B2 B3; do
+  for FOLD in 1 2 3 4 5; do
+    test -f "$CONFIG_ROOT/${METHOD,,}_fold_${FOLD}.yaml" \
+      || { echo "[FAIL] Missing config: $CONFIG_ROOT/${METHOD,,}_fold_${FOLD}.yaml"; exit 1; }
+    CKPT="${CHECKPOINT_TEMPLATE//\{fold\}/$FOLD}"
+    CKPT="${CKPT//\{method\}/$METHOD}"
+    test -f "$CKPT" \
+      || { echo "[FAIL] Missing checkpoint: $CKPT"; exit 1; }
+  done
+done
+
+echo "[OK] All B1/B2/B3 five-fold configs and PET-only checkpoints are available."
+
+================================================================================
+4. FIND THE CV5 MANIFEST FOR SEED 2
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+candidates = []
+for path in Path("data").rglob("cv_manifest_long.csv"):
+    try:
+        frame = pd.read_csv(path, encoding_errors="replace")
+    except Exception:
+        continue
+    if not {"fold", "split", "patient_id"}.issubset(frame.columns):
+        continue
+    folds = sorted(frame["fold"].dropna().astype(int).unique().tolist())
+    if folds == [1, 2, 3, 4, 5] and "seed2" in str(path).lower():
+        test = frame[frame["split"].astype(str).str.lower() == "test"]
+        candidates.append((str(path), test["patient_id"].nunique()))
+
+print("[INFO] Candidate seed-2 CV5 manifests:")
+for path, n in candidates:
+    print(f"  {path}   test patients={n}")
+
+if len(candidates) != 1:
+    raise SystemExit(
+        "[FAIL] Expected exactly one seed-2 CV5 manifest. "
+        "Set CV_MANIFEST manually after reviewing the candidates."
+    )
+
+Path("/tmp/vb_cv_manifest_path.txt").write_text(candidates[0][0], encoding="utf-8")
+PY
+
+export CV_MANIFEST="$(cat /tmp/vb_cv_manifest_path.txt)"
+echo "[OK] CV_MANIFEST=$CV_MANIFEST"
+
+================================================================================
+5. READ THE PET JSON INPUT FOLDER USED BY THE TRAINED MODELS
+================================================================================
+
+export PET_JSON_FOLDER="$(python - <<'PY'
+import os
+import yaml
+
+with open(os.path.join(os.environ["CONFIG_ROOT"], "b3_fold_1.yaml"), "r") as handle:
+    cfg = yaml.safe_load(handle)
+
+print(cfg["paths"]["pet_json_folder"])
+PY
+)"
+
+echo "[INFO] PET_JSON_FOLDER=$PET_JSON_FOLDER"
+test -d "$PET_JSON_FOLDER" || { echo "[FAIL] PET JSON folder missing."; exit 1; }
+
+python - <<'PY'
+import os
+import yaml
+
+folders = {}
+for method in ["b1", "b2", "b3"]:
+    for fold in range(1, 6):
+        path = os.path.join(os.environ["CONFIG_ROOT"], f"{method}_fold_{fold}.yaml")
+        with open(path, "r") as handle:
+            cfg = yaml.safe_load(handle)
+        folders[f"{method}_fold_{fold}"] = cfg["paths"]["pet_json_folder"]
+
+unique = sorted(set(folders.values()))
+print("[INFO] PET JSON folders across B1/B2/B3 five folds:")
+for folder in unique:
+    print("  ", folder)
+
+assert len(unique) == 1, (
+    "B1/B2/B3 did not use the same PET JSON coordinate source. "
+    "A direct qualitative comparison is not valid until resolved."
+)
+print("[OK] All internal strategies use the same PET JSON coordinate source.")
+PY
+
+================================================================================
+6. CLEAR ONLY OLD/INCORRECT VISUALISATION OUTPUTS IN THE NEW CV5 DESTINATION
+================================================================================
+
+# This does not delete trained models, checkpoints, embeddings or the previous
+# misnamed source folder. It clears only regenerated figure/export outputs in
+# the corrected CV5 visualisation directory.
+
+rm -rf "$HOTSPOT_EXPORT_DIR" "$OUTPUT_DIR"
+mkdir -p "$HOTSPOT_EXPORT_DIR" "$OUTPUT_DIR"
+
+cat > "$RESULTS_ROOT/visualisations/PROVENANCE_NOTE.txt" <<EOF
+Corrected study identifier: $STUDY_TAG
+Saved checkpoints/configurations sourced from: $SOURCE_RUN_TAG
+Reason: source export contains folds 1-5 and is therefore CV5, not CV3.
+CV manifest: $CV_MANIFEST
+PET display rule: non-zero continuous PET voxels within PET JSON-defined blocks.
+EOF
+
+================================================================================
+7. REGENERATE HELD-OUT B1/B2/B3 SAVED HOTSPOT LABELS FROM CHECKPOINTS
+================================================================================
+
+python scripts/visualisation/export_b1_b2_b3_heldout_hotspot_labels_cv.py \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --config_template "$CONFIG_ROOT/{method_lower}_fold_{fold}.yaml" \
+  --checkpoint_template "$CHECKPOINT_TEMPLATE" \
+  --out_dir "$HOTSPOT_EXPORT_DIR" \
+  --methods B1,B2,B3 \
+  --folds 1,2,3,4,5 \
+  --top_k 10 \
+  --device cpu
+
+export HOTSPOT_LABELS_CSV="$HOTSPOT_EXPORT_DIR/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+python - <<'PY'
+import os
+import pandas as pd
+
+data = pd.read_csv(os.environ["HOTSPOT_LABELS_CSV"])
+summary = (
+    data.groupby(["method", "fold"], as_index=False)
+        .agg(n_patients=("patient_id", "nunique"), n_hotspot_rows=("patient_id", "size"))
+)
+print(summary.to_string(index=False))
+assert sorted(data["fold"].astype(int).unique().tolist()) == [1, 2, 3, 4, 5]
+print("[OK] Regenerated hotspot-label table contains five folds.")
+PY
+
+================================================================================
+8. BUILD ORIGINAL CONTINUOUS PET MANIFEST FOR ALL AVAILABLE PATIENTS
+================================================================================
+
+rm -rf "$PET_SOURCE_MANIFEST_DIR"
+mkdir -p "$PET_SOURCE_MANIFEST_DIR"
+
+python scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  --pet_image_dir "$PET_IMAGE_DIR" \
+  --filename_glob "Non_Masked_Zero_*.nii*" \
+  --filename_prefix "Non_Masked_Zero_" \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --out_dir "$PET_SOURCE_MANIFEST_DIR" \
+  --repo_root "$HOME/projects/vb_b4"
+
+export SOURCE_PET_MANIFEST="$PET_SOURCE_MANIFEST_DIR/pet_original_value_manifest.csv"
+export PATIENT_ID_MAP="$PET_SOURCE_MANIFEST_DIR/hotspot_to_pet_source_id_map.csv"
+export PET_COVERAGE_AUDIT="$PET_SOURCE_MANIFEST_DIR/pet_original_value_coverage_audit.csv"
+
+for FILE in "$SOURCE_PET_MANIFEST" "$PATIENT_ID_MAP" "$PET_COVERAGE_AUDIT"; do
+  test -s "$FILE" || { echo "[FAIL] Missing/empty generated file: $FILE"; exit 1; }
+done
+
+column -s, -t < "$PET_COVERAGE_AUDIT" | less -S
+
+================================================================================
+9. RESTRICT QUALITATIVE FIGURES TO PATIENTS WITH PET + JSON COVERAGE
+================================================================================
+
+export MATCHED_HOTSPOT_LABELS_CSV="$PET_SOURCE_MANIFEST_DIR/hotspot_labels_with_continuous_pet_and_json.csv"
+export EXCLUDED_QUALITATIVE_PATIENTS_CSV="$PET_SOURCE_MANIFEST_DIR/patients_without_pet_or_json_for_qualitative_plotting.csv"
+
+python - <<'PY'
+import os
+import pandas as pd
+
+labels = pd.read_csv(os.environ["HOTSPOT_LABELS_CSV"])
+coverage = pd.read_csv(os.environ["PET_COVERAGE_AUDIT"])
+
+matched_ids = set(
+    coverage.loc[coverage["overall_status"] == "matched", "hotspot_patient_id"].astype(str)
+)
+matched = labels[labels["patient_id"].astype(str).isin(matched_ids)].copy()
+excluded = coverage[coverage["overall_status"] != "matched"].copy()
+
+if matched.empty:
+    raise SystemExit("[FAIL] No held-out patients have matched PET and JSON visualisation inputs.")
+
+matched.to_csv(os.environ["MATCHED_HOTSPOT_LABELS_CSV"], index=False)
+excluded.to_csv(os.environ["EXCLUDED_QUALITATIVE_PATIENTS_CSV"], index=False)
+
+print("[INFO] Coverage status:")
+print(coverage["overall_status"].value_counts(dropna=False).to_string())
+print(f"\n[OK] Plotting-eligible held-out patients: {matched['patient_id'].nunique()}")
+print(f"[OK] Saved label rows for plotting: {len(matched)}")
+PY
+
+================================================================================
+10. GENERATE FINAL B1/B2/B3 CONTINUOUS-PET VISUALISATIONS
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$MATCHED_HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --zero_epsilon 0.0 \
+  --crop_margin_voxels 1 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+11. AUDIT CONTINUOUS PET VALUES AND HOTSPOT COVERAGE
+================================================================================
+
+python - <<'PY'
+import os
+import pandas as pd
+
+output = os.environ["OUTPUT_DIR"]
+
+intensity = pd.read_csv(os.path.join(output, "continuous_pet_intensity_and_mapping_audit.csv"))
+print("[INFO] Continuous PET intensity audit:")
+print(
+    intensity[
+        [
+            "patient_id",
+            "fold",
+            "whole_pet_nonzero_n_unique",
+            "whole_pet_contains_continuous_values",
+            "n_displayed_nonzero_pet_voxels_in_json_union",
+            "displayed_pet_min",
+            "displayed_pet_max",
+            "displayed_pet_n_unique",
+            "mapping_warning",
+        ]
+    ].to_string(index=False)
+)
+
+not_continuous = intensity[intensity["whole_pet_contains_continuous_values"] != True]
+if not not_continuous.empty:
+    raise SystemExit(
+        "[FAIL] Some selected PET sources do not contain continuous non-zero PET values."
+    )
+
+mapping_warning = intensity[intensity["mapping_warning"].fillna("") != ""]
+if not mapping_warning.empty:
+    print("\n[FAIL] Potential JSON/PET coordinate compatibility issue:")
+    print(mapping_warning[["patient_id", "fold", "mapping_warning"]].to_string(index=False))
+    raise SystemExit(
+        "Check --volume_axis_order and --coord_mode against the PET tile-generation script."
+    )
+
+hotspot = pd.read_csv(os.path.join(output, "hotspot_coordinate_and_painted_voxel_audit.csv"))
+summary = (
+    hotspot.groupby(["patient_id", "fold", "method"], as_index=False)
+           .agg(
+               n_hotspots=("hotspot_rank", "count"),
+               n_coordinates_matching_json=("coordinate_in_pet_json", "sum"),
+               n_painted_nonzero_pet_voxels=("n_painted_nonzero_pet_voxels", "sum"),
+           )
+)
+summary["all_coordinates_match_json"] = (
+    summary["n_hotspots"] == summary["n_coordinates_matching_json"]
+)
+summary.to_csv(os.path.join(output, "hotspot_painting_summary_by_patient_method.csv"), index=False)
+
+print("\n[INFO] Hotspot painting audit:")
+print(summary.to_string(index=False))
+
+assert summary["all_coordinates_match_json"].all(), (
+    "Some saved hotspot coordinates are not in the PET JSON grid."
+)
+assert (summary["n_painted_nonzero_pet_voxels"] > 0).all(), (
+    "Some method/patient panels have no painted continuous PET voxels."
+)
+
+print("\n[OK] Continuous PET and hotspot-coordinate audits passed.")
+PY
+
+================================================================================
+12. GENERATE SELECTED EXAMPLE FIGURES AFTER AUDIT
+================================================================================
+
+# Replace with cases selected using a documented criterion after reviewing the
+# complete, non-cherry-picked visualisation audit.
+export EXAMPLE_PATIENTS="SOG238,SOG591"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$MATCHED_HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR/selected_examples" \
+  --patient_ids "$EXAMPLE_PATIENTS" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --zero_epsilon 0.0 \
+  --crop_margin_voxels 1 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+OUTPUT DIRECTORY
+================================================================================
+
+results/pre_b4_common_cohort_cv5_seed2/visualisations/
+├── PROVENANCE_NOTE.txt
+├── B1_B2_B3_saved_hotspot_labels/
+│   ├── b1_b2_b3_hotspot_labels_test_long_all_folds.csv
+│   ├── heldout_hotspot_label_export_audit.csv
+│   └── heldout_hotspot_label_export_protocol.json
+└── B1_B2_B3_continuous_pet_json_covered_hotspots/
+    ├── <patient>_fold<fold>_B1_B2_B3_continuous_pet_json_covered_top10.png/.pdf
+    ├── pet_json_block_union_audit.csv
+    ├── hotspot_coordinate_and_painted_voxel_audit.csv
+    ├── continuous_pet_intensity_and_mapping_audit.csv
+    ├── hotspot_phenotype_composition_by_patient_method.csv
+    ├── hotspot_phenotype_figure_audit.csv
+    ├── hotspot_painting_summary_by_patient_method.csv
+    └── continuous_pet_json_covered_visualisation_protocol.json
+
+================================================================================
+FIGURE LEGEND
+================================================================================
+
+Comparative held-out PET hotspot phenotype maps for the B1, B2 and B3 PET-only
+student representations in the five-fold seed-2 experiment. The displayed PET
+region was defined as the non-zero continuous PET voxels retained within the
+union of model-input 5×5×5 blocks specified by each patient's lesion PET
+embedding JSON. The first panel preserves original lesion PET voxel values from
+the masked PET image, while subsequent panels display the top-10
+attention-ranked regions generated by B1, B2 and B3, coloured according to the
+weak phenotype class saved during PET-only inference. No segmentation label was
+used to define or clip the displayed region, and no PET-to-H&E rematching was
+performed during visualisation. The coloured attributions represent
+model-derived weak phenotype predictions rather than spatially registered
+histopathology.
+
+================================================================================
+END OF CV5 SEED-2 RESTART WORKFLOW V0.8.1
+================================================================================

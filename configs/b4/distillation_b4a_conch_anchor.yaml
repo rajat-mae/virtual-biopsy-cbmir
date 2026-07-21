@@ -1,0 +1,34 @@
+# B4a: experimental CONCH-anchored PET adapter without a distillation student.
+# PET tiles must first be converted to pseudo-RGB images and embedded with the
+# same frozen CONCH image encoder/extraction mode used for H&E anchor embeddings.
+experiment_name: b4a_conch_anchored_pet_adapter
+paths:
+  pet_conch_json_folder: data/tile_embeddings_json/PET_CONCH
+  hne_conch_json_folder: data/tile_embeddings_json/HNE_CONCH
+  split_manifest: data/splits/patient_splits_seed0.csv
+  out_dir: results/b4a_conch_anchor
+model:
+  d_conch_in: 512
+  d_latent: 32
+  hidden_dim: 256
+  dropout: 0.10
+training:
+  device: cpu
+  seed: 0
+  epochs: 250
+  lr: 0.001
+  weight_decay: 0.01
+  temperature: 0.07
+  anchor_mse_weight: 0.10
+preprocessing:
+  pet_representation: orthogonal_pet_pseudo_rgb
+  pet_channels: [axial, coronal, sagittal]
+  suv_clip: [0.0, 15.0]
+  patch_size_voxels: 33
+  conch_image_size: 224
+  conch_model: conch_ViT-B-16
+  conch_embedding_mode: projected_normalized
+  hne_encoder_frozen: true
+claims:
+  spatial_pet_hne_correspondence: false
+  status: experimental_comparator

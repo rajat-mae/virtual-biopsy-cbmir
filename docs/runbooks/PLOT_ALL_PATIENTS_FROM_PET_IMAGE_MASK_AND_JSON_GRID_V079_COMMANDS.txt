@@ -1,0 +1,217 @@
+================================================================================
+PLOT ALL B1/B2/B3 PATIENTS USING PET JSON TILE GRIDS + ORIGINAL PET VALUES V0.7.9
+PET image folder: data/PET_image_mask/Non_Masked_Zero_<patient>.nii or .nii.gz
+================================================================================
+
+CORRECTION
+----------
+SOG591 is only one example. Do not create one-row manifests. This workflow
+scans all original PET image files in data/PET_image_mask and automatically maps
+numeric local file identifiers such as 591 to held-out inference identifiers
+such as SOG591.
+
+The displayed lesion support is still the PET embedding JSON coordinate grid
+used during B1/B2/B3 PET-only inference. The Non_Masked_Zero PET images provide
+original PET signal values at those coordinates only; no segmentation mask is
+used to define or clip the visualisation.
+
+================================================================================
+1. INSTALL THE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_all_original_pet_from_json_grid_patch_v079.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile \
+  scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. DEFINE PATHS FOR THE COMPLETED CURRENT STUDY
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export RESULTS_ROOT="results/$STUDY_TAG"
+export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+
+export HOTSPOT_LABELS_CSV="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_IMAGE_DIR="data/PET_image_mask"
+export PET_SOURCE_MANIFEST_DIR="data/source_manifests/pet_original_values_all_patients"
+export OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_original_pet_values_all_patients"
+
+for F in "$HOTSPOT_LABELS_CSV"; do
+  test -f "$F" && echo "[OK] $F" || { echo "[FAIL] Missing: $F"; exit 1; }
+done
+
+test -d "$PET_IMAGE_DIR" || { echo "[FAIL] Missing PET image folder: $PET_IMAGE_DIR"; exit 1; }
+
+find "$PET_IMAGE_DIR" -maxdepth 1 \
+  \( -name "Non_Masked_Zero_*.nii" -o -name "Non_Masked_Zero_*.nii.gz" \) \
+  | sort | head -25
+
+================================================================================
+3. GET THE PET JSON TILE-EMBEDDING FOLDER USED DURING INFERENCE
+================================================================================
+
+export PET_JSON_FOLDER="$(python - <<'PY'
+import os, yaml
+path = os.path.join(os.environ["CONFIG_ROOT"], "b3_fold_1.yaml")
+with open(path, "r") as handle:
+    cfg = yaml.safe_load(handle)
+print(cfg["paths"]["pet_json_folder"])
+PY
+)"
+
+echo "[INFO] PET JSON input folder: $PET_JSON_FOLDER"
+test -d "$PET_JSON_FOLDER" || { echo "[FAIL] Missing PET JSON folder."; exit 1; }
+
+# Confirm identical PET coordinate inputs for direct B1/B2/B3 comparison.
+python - <<'PY'
+import os, yaml
+folders = {}
+for method in ["b1", "b2", "b3"]:
+    for fold in [1, 2, 3]:
+        path = os.path.join(os.environ["CONFIG_ROOT"], f"{method}_fold_{fold}.yaml")
+        with open(path, "r") as handle:
+            cfg = yaml.safe_load(handle)
+        folders[f"{method}_fold_{fold}"] = cfg["paths"]["pet_json_folder"]
+unique = sorted(set(folders.values()))
+print("[INFO] PET JSON input folders:")
+for path in unique:
+    print("  ", path)
+assert len(unique) == 1, "B1/B2/B3 do not use one common PET JSON coordinate grid."
+print("[OK] B1/B2/B3 use the same PET JSON coordinate grid.")
+PY
+
+================================================================================
+4. BUILD THE ORIGINAL-PET MANIFEST AUTOMATICALLY FOR ALL PATIENTS
+================================================================================
+
+mkdir -p "$PET_SOURCE_MANIFEST_DIR"
+
+python scripts/visualisation/build_pet_original_value_manifest_from_folder.py \
+  --pet_image_dir "$PET_IMAGE_DIR" \
+  --filename_glob "Non_Masked_Zero_*.nii*" \
+  --filename_prefix "Non_Masked_Zero_" \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --out_dir "$PET_SOURCE_MANIFEST_DIR" \
+  --repo_root "$HOME/projects/vb_b4"
+
+export SOURCE_PET_MANIFEST="$PET_SOURCE_MANIFEST_DIR/pet_original_value_manifest.csv"
+export PATIENT_ID_MAP="$PET_SOURCE_MANIFEST_DIR/hotspot_to_pet_source_id_map.csv"
+export PET_COVERAGE_AUDIT="$PET_SOURCE_MANIFEST_DIR/pet_original_value_coverage_audit.csv"
+
+column -s, -t < "$PET_COVERAGE_AUDIT" | less -S
+
+================================================================================
+5. COVERAGE GATE BEFORE GENERATING ALL FIGURES
+================================================================================
+
+python - <<'PY'
+import os
+import pandas as pd
+
+audit = pd.read_csv(os.environ["PET_COVERAGE_AUDIT"])
+print(audit["overall_status"].value_counts(dropna=False).to_string())
+bad = audit[audit["overall_status"] != "matched"]
+if not bad.empty:
+    print("\n[FAIL] Patients not ready for original-PET plotting:")
+    print(bad[["hotspot_patient_id", "overall_status", "pet_path", "json_status", "json_candidates"]].to_string(index=False))
+    raise SystemExit("Repair/exclude unresolved patients before producing the full-cohort figure set.")
+print("[OK] Every held-out patient has a unique PET image and PET JSON match.")
+PY
+
+================================================================================
+6. PLOT ALL HELD-OUT PATIENTS USING ORIGINAL PET VALUES
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_mean \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+7. VERIFY THE JSON COORDINATE MATCHES
+================================================================================
+
+python - <<'PY'
+import os
+import pandas as pd
+
+audit = pd.read_csv(os.path.join(os.environ["OUTPUT_DIR"], "hotspot_coordinate_match_to_pet_json_audit.csv"))
+summary = (
+    audit.groupby(["patient_id", "fold", "method"], as_index=False)
+    .agg(
+        n_saved_hotspots=("hotspot_rank", "count"),
+        n_matched_json_coordinates=("coordinate_in_pet_json", "sum"),
+    )
+)
+summary["all_hotspots_matched"] = summary["n_saved_hotspots"] == summary["n_matched_json_coordinates"]
+summary.to_csv(os.path.join(os.environ["OUTPUT_DIR"], "hotspot_coordinate_match_summary_by_method.csv"), index=False)
+print(summary.to_string(index=False))
+assert summary["all_hotspots_matched"].all(), "Some saved hotspot coordinates are absent from the PET JSON grid."
+print("[OK] All saved B1/B2/B3 hotspot coordinates are present in the PET JSON grids.")
+PY
+
+================================================================================
+8. OPTIONAL: PLOT SELECTED MANUSCRIPT EXAMPLES AFTER AUDIT
+================================================================================
+
+# Replace with pre-specified examples after reviewing the full-cohort audit.
+export EXAMPLE_PATIENTS="SOG591,SOG151"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR/selected_examples" \
+  --patient_ids "$EXAMPLE_PATIENTS" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --pet_value_source volume_mean \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order xyz \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+OUTPUTS
+================================================================================
+
+data/source_manifests/pet_original_values_all_patients/
+  pet_original_value_manifest.csv
+  hotspot_to_pet_source_id_map.csv
+  pet_original_value_coverage_audit.csv
+  duplicate_pet_numeric_keys.csv                  # only when duplicates occur
+
+results/$STUDY_TAG/visualisations/B1_B2_B3_original_pet_values_all_patients/
+  <patient>_fold<fold>_B1_B2_B3_pet_json_grid_original_pet_top10.png/.pdf
+  hotspot_coordinate_match_to_pet_json_audit.csv
+  hotspot_coordinate_match_summary_by_method.csv
+  hotspot_phenotype_composition_by_patient_method.csv
+  hotspot_phenotype_figure_audit.csv
+  pet_json_grid_original_pet_visualisation_protocol.json
+
+================================================================================
+END OF V0.7.9 RUNBOOK
+================================================================================

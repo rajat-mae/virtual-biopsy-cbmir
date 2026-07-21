@@ -1,0 +1,517 @@
+================================================================================
+B4 IMPLEMENTATION RUNBOOK V0.6.9
+MASK-ALIGNED CONCH-ANCHORED PET ADAPTATION AFTER THE FINAL PRE-B4 PIPELINE
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHAT B4 NOW TESTS
+-----------------
+B4 tests whether a pathology-foundation-model-anchored feature space can improve
+PET-only hotspot retrieval beyond B3.
+
+B4a:
+    Raw quantitative PET + mask-aligned candidate grid
+      -> PET pseudo-RGB orthogonal images
+      -> frozen CONCH image embeddings
+      -> train-fold-only PET adapter + attention pooling
+      -> patient-level PET hotspot embedding
+
+B4b (optional; do NOT run automatically):
+    B4a PET attention/embedding targets
+      -> distilled into compact PET-only student
+      -> requires compact PET embeddings generated on the exact SAME
+         mask-aligned B4 coordinate grid.
+
+CRITICAL CORRECTION RELATIVE TO THE EARLIER B4 DRAFT
+-----------------------------------------------------
+The earlier imported PET/PET_normal embedding coordinates failed mapping to the
+original PET/mask grid. Therefore B4 MUST NOT create PET pseudo-RGB images from
+those legacy imported coordinates.
+
+This patch creates a NEW B4 tile grid directly from the original PET volume and
+the aligned label-derived masks already produced by the pre-B4 workflow:
+
+    label 1 -> tumour-derived candidate tiles
+    label 2 -> normal oesophagus-derived candidate tiles
+
+Consequently:
+  - B4 tumour-versus-normal analysis uses a valid PET/mask coordinate system.
+  - B4 is an ROI-restricted attention-enrichment validation.
+  - B4a versus B3 is a same-patient/same-fold pipeline comparison, not a strict
+    architecture-only ablation, because the PET tile construction is different.
+  - Strict B3-versus-B4 input-scope ablation would require regenerating B3 PET
+    inputs on this new mask-aligned tile grid.
+
+WHY CONCH IS FROZEN
+-------------------
+B4a does NOT fine-tune the full CONCH backbone in this implementation. CONCH is
+a histopathology foundation model, not a PET-native encoder. With the current
+dataset size and limited local compute, full PET fine-tuning would introduce a
+large risk of overfitting and uninterpretable domain adaptation. The tested
+variant therefore freezes CONCH and trains only:
+    - a PET adapter,
+    - an attention pooler,
+    - a low-capacity H&E-anchor projection,
+using training-fold patients only.
+
+================================================================================
+SECTION 1. INSTALL THE CUMULATIVE B4 PATCH OVER THE CURRENT v0.6.8 REPO
+================================================================================
+
+# Download from ChatGPT and save into Windows Downloads:
+#   vb_b4_maskgrid_conch_implementation_patch_v069.zip
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_maskgrid_conch_implementation_patch_v069.zip"
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/b4/build_b4_mask_aligned_tile_manifest.py \
+  scripts/b4/preprocess_pet_for_conch.py \
+  scripts/b4/extract_conch_embeddings.py \
+  scripts/b4/audit_b4_input_coverage.py \
+  scripts/b4/train_b4a_conch_anchor.py \
+  scripts/b4/train_b4b_distilled_student.py \
+  scripts/b4/export_b4a_hotspot_validation_cv.py \
+  scripts/visualisation/plot_saved_b4_results.py
+
+python -m py_compile \
+  scripts/b4/build_b4_mask_aligned_tile_manifest.py \
+  scripts/b4/preprocess_pet_for_conch.py \
+  scripts/b4/extract_conch_embeddings.py \
+  scripts/b4/audit_b4_input_coverage.py \
+  scripts/b4/train_b4a_conch_anchor.py \
+  scripts/b4/train_b4b_distilled_student.py \
+  scripts/b4/export_b4a_hotspot_validation_cv.py \
+  scripts/visualisation/plot_saved_b4_results.py
+
+================================================================================
+SECTION 2. DEFINE THE COMPLETED PRE-B4 STUDY AND NEW B4 OUTPUT ROOT
+================================================================================
+
+# Replace PREB4_TAG only if your increased-cohort final run used another tag.
+export PREB4_TAG="pre_b4_increased_cohort_cv5_seed0"
+export N_SPLITS="5"
+export SEED="0"
+
+# If the increased cohort required the documented CV3 fallback, instead set:
+# export PREB4_TAG="pre_b4_increased_cohort_cv3_seed0"
+# export N_SPLITS="3"
+
+export B4_TAG="${PREB4_TAG}_b4a_maskgrid_conch"
+export PREB4_DATA="data/$PREB4_TAG"
+export PREB4_RESULTS="results/$PREB4_TAG"
+export CV_DIR="data/splits/${PREB4_TAG}_cv${N_SPLITS}"
+export CV_MANIFEST="$CV_DIR/cv_manifest_long.csv"
+
+export B4_DATA="data/b4/$B4_TAG"
+export B4_RESULTS="results/$B4_TAG"
+export B4_CONFIGS="configs/b4_cv/$B4_TAG"
+
+export DEVICE="cpu"
+export CONCH_BATCH_SIZE="16"
+
+mkdir -p "$B4_DATA" "$B4_RESULTS" "$B4_CONFIGS"
+
+# Inputs inherited from the final common pre-B4 cohort:
+export MASK_MANIFEST="$PREB4_DATA/mask_manifest_label1_label2_common.csv"
+export LABELS_CSV="$PREB4_DATA/clinical_labels_common.csv"
+export HNE_PHENOTYPES="$PREB4_DATA/hne_validation_phenotypes_common.csv"
+
+for F in "$MASK_MANIFEST" "$LABELS_CSV" "$HNE_PHENOTYPES" "$CV_MANIFEST"; do
+  test -f "$F" && echo "[OK] $F" || { echo "[MISSING] $F"; exit 1; }
+done
+
+================================================================================
+SECTION 3. PREPARE CONCH PACKAGE AND AUTHORISED WEIGHTS
+================================================================================
+
+# The official CONCH code/weights are external; no weights are included in this patch.
+# Keep the CONCH repository on the Linux filesystem.
+
+mkdir -p "$HOME/projects/external"
+if [ ! -d "$HOME/projects/external/CONCH" ]; then
+  git clone https://github.com/mahmoodlab/CONCH.git "$HOME/projects/external/CONCH"
+fi
+
+python -m pip install -e "$HOME/projects/external/CONCH"
+
+# Provide one authorised weights route.
+# Local authorised checkpoint:
+export CONCH_CKPT="/PATH/TO/AUTHORISED/CONCH/pytorch_model.bin"
+
+# Or use authorised Hugging Face access; replace extraction commands accordingly:
+# export HF_TOKEN="YOUR_AUTHORISED_TOKEN"
+
+python - <<'PY'
+from conch.open_clip_custom import create_model_from_pretrained
+print("[OK] CONCH package import succeeded.")
+PY
+
+================================================================================
+SECTION 4. PREPARE H&E IMAGE MANIFEST FOR THE FINAL RETAINED PATIENTS
+================================================================================
+
+# Required user-supplied input:
+#   $B4_DATA/hne_image_manifest.csv
+#
+# Format:
+#   patient_id,image_path,label
+#   SOG001,/absolute/or/repo/path/to/SOG001_tile_0001.png,phenotype_label
+#
+# Include H&E tile images only for patients in the final common cohort.
+# The label column may be retained as metadata, but it is not consumed by B4a loss.
+
+export HNE_IMAGE_MANIFEST="$B4_DATA/hne_image_manifest.csv"
+
+python - <<'PY'
+import os
+import pandas as pd
+from pathlib import Path
+
+labels = pd.read_csv(os.environ["LABELS_CSV"])
+ids = set(labels["patient_id"].astype(str))
+manifest_path = Path(os.environ["HNE_IMAGE_MANIFEST"])
+assert manifest_path.exists(), f"Create H&E image manifest first: {manifest_path}"
+hne = pd.read_csv(manifest_path, encoding_errors="replace")
+assert {"patient_id", "image_path"}.issubset(hne.columns)
+hne["patient_id"] = hne["patient_id"].astype(str)
+missing = sorted(ids - set(hne["patient_id"]))
+assert not missing, f"H&E image manifest missing final-cohort patients: {missing[:20]}"
+print("[OK] H&E manifest has images for all final-cohort patients:", len(ids))
+PY
+
+================================================================================
+SECTION 5. BUILD NEW MASK-ALIGNED B4 PET TILE GRID
+================================================================================
+
+# This is the key correction: PET tile coordinates are created from the
+# original PET/mask grid, not imported legacy embedding coordinates.
+#
+# centre_label is used because oesophageal structures may be narrow; each tile
+# centre is required to lie within the tumour or clean-normal mask. Tile-wise
+# overlap values are recorded for audit.
+
+python scripts/b4/build_b4_mask_aligned_tile_manifest.py \
+  --mask_manifest_csv "$MASK_MANIFEST" \
+  --out_dir "$B4_DATA/mask_grid" \
+  --tile_size 5,5,5 \
+  --stride 5,5,5 \
+  --mask_axis_order xyz \
+  --assignment_mode centre_label \
+  --normal_boundary_dilation_voxels 2 \
+  --min_tiles_per_region 2 \
+  --max_normal_tiles_per_patient 0 \
+  --seed "$SEED"
+
+export B4_TILE_REGIONS="$B4_DATA/mask_grid/b4_mask_aligned_tile_regions.csv"
+export B4_TILE_COORDS="$B4_DATA/mask_grid/b4_mask_aligned_tile_coords_broad.csv"
+export B4_VOLUME_MANIFEST="$B4_DATA/mask_grid/b4_pet_volume_manifest.csv"
+
+cat "$B4_DATA/mask_grid/b4_mask_aligned_tile_grid_protocol.json"
+column -s, -t < "$B4_DATA/mask_grid/b4_mask_aligned_tile_grid_audit.csv" | less -S
+
+# Stop here if B4 eligible IDs do not equal the final pre-B4 cohort. Excluding
+# B4-only patients would make B4 versus B3 comparison use a different cohort.
+python - <<'PY'
+import os
+import pandas as pd
+pre = set(pd.read_csv(os.environ["LABELS_CSV"])["patient_id"].astype(str))
+b4 = set(pd.read_csv(os.environ["B4_DATA"] + "/mask_grid/b4_eligible_patient_ids.csv")["patient_id"].astype(str))
+missing = sorted(pre - b4)
+assert not missing, (
+    "B4 grid eligibility fails for final pre-B4 patients. Do not silently evaluate "
+    "B4 on a reduced cohort. Repair/redefine the grid prospectively or rerun ALL "
+    f"comparators on the reduced cohort. Missing examples: {missing[:20]}"
+)
+print("[OK] B4 tile grid covers the identical final pre-B4 patient cohort:", len(pre))
+PY
+
+================================================================================
+SECTION 6. CREATE MASK-ALIGNED PET PSEUDO-RGB IMAGES FOR CONCH
+================================================================================
+
+export PET_RGB_DIR="$B4_DATA/pet_conch_rgb"
+export PET_RGB_MANIFEST="$B4_DATA/pet_conch_rgb_manifest.csv"
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest "$B4_VOLUME_MANIFEST" \
+  --tile_coords_csv "$B4_TILE_COORDS" \
+  --out_dir "$PET_RGB_DIR" \
+  --out_manifest_csv "$PET_RGB_MANIFEST" \
+  --patch_size_voxels 33 \
+  --image_size 224 \
+  --suv_clip_min 0 \
+  --suv_clip_max 15 \
+  --pet_units SUVbw \
+  --volume_axis_order xyz
+
+cat "$B4_DATA/pet_conch_preprocessing_parameters.json"
+column -s, -t < "$B4_DATA/pet_conch_input_intensity_audit.csv" | less -S
+
+# IMPORTANT: Verify your PET volumes are actually SUVbw/SUL-compatible before
+# reporting fixed SUV clipping. Do not report SUV-based preprocessing for Bq/mL data.
+
+================================================================================
+SECTION 7. EXTRACT FROZEN CONCH EMBEDDINGS FOR PET AND H&E
+================================================================================
+
+export PET_CONCH_JSON="$B4_DATA/tile_embeddings_json/PET_CONCH"
+export HNE_CONCH_JSON="$B4_DATA/tile_embeddings_json/HNE_CONCH"
+mkdir -p "$PET_CONCH_JSON" "$HNE_CONCH_JSON"
+
+# Use identical extraction settings for PET pseudo-RGB and H&E images.
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv "$PET_RGB_MANIFEST" \
+  --out_json_dir "$PET_CONCH_JSON" \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast \
+  --normalize \
+  --input_modality PET_pseudoRGB \
+  --batch_size "$CONCH_BATCH_SIZE" \
+  --device "$DEVICE"
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv "$HNE_IMAGE_MANIFEST" \
+  --out_json_dir "$HNE_CONCH_JSON" \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast \
+  --normalize \
+  --input_modality H\&E \
+  --batch_size "$CONCH_BATCH_SIZE" \
+  --device "$DEVICE"
+
+python scripts/b4/audit_b4_input_coverage.py \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --pet_conch_json_folder "$PET_CONCH_JSON" \
+  --hne_conch_json_folder "$HNE_CONCH_JSON" \
+  --out_csv "$B4_DATA/b4a_frozen_conch_input_audit.csv" \
+  --d_conch_in 512
+
+================================================================================
+SECTION 8. GENERATE FOLD CONFIGS AND TRAIN B4a
+================================================================================
+
+# Make temporary base configs by resolving paths from the template.
+python - <<'PY'
+import os
+from pathlib import Path
+import yaml
+
+tag = os.environ["B4_TAG"]
+b4_data = os.environ["B4_DATA"]
+b4_results = os.environ["B4_RESULTS"]
+device = os.environ["DEVICE"]
+configs = Path(os.environ["B4_CONFIGS"])
+configs.mkdir(parents=True, exist_ok=True)
+
+src = yaml.safe_load(Path("configs/b4/distillation_b4a_maskgrid_conch_anchor.yaml").read_text())
+src["paths"]["pet_conch_json_folder"] = f"{b4_data}/tile_embeddings_json/PET_CONCH"
+src["paths"]["hne_conch_json_folder"] = f"{b4_data}/tile_embeddings_json/HNE_CONCH"
+src["training"]["device"] = device
+src["training"]["seed"] = int(os.environ["SEED"])
+Path(f"{configs}/b4a_base.yaml").write_text(yaml.safe_dump(src, sort_keys=False))
+
+srcb = yaml.safe_load(Path("configs/b4/distillation_b4b_maskgrid_conch_distilled.yaml").read_text())
+srcb["paths"]["pet_conch_json_folder"] = f"{b4_data}/tile_embeddings_json/PET_CONCH"
+srcb["training"]["device"] = device
+srcb["training"]["seed"] = int(os.environ["SEED"])
+Path(f"{configs}/b4b_base.yaml").write_text(yaml.safe_dump(srcb, sort_keys=False))
+print("[OK] Written B4 base configurations.")
+PY
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir "$CV_DIR" \
+  --b4a_config "$B4_CONFIGS/b4a_base.yaml" \
+  --b4b_config "$B4_CONFIGS/b4b_base.yaml" \
+  --out_dir "$B4_CONFIGS/folds" \
+  --results_root "$B4_RESULTS"
+
+for FOLD in $(seq 1 "$N_SPLITS"); do
+  python scripts/b4/train_b4a_conch_anchor.py \
+    --config "$B4_CONFIGS/folds/b4a_fold_${FOLD}.yaml"
+done
+
+for FOLD in $(seq 1 "$N_SPLITS"); do
+  test -f "$B4_RESULTS/fold_${FOLD}/B4a/embeddings/B4a_hotspot.npz" \
+    && echo "[OK] B4a fold ${FOLD} embeddings"
+done
+
+================================================================================
+SECTION 9. BENCHMARK B4a AGAINST SAVED B3 AND EXTERNAL COMPARATORS
+================================================================================
+
+# This comparison uses identical final patients, outer folds and retrieval
+# labels. It is a pipeline comparison because B4a uses a newly mask-aligned
+# PET candidate grid, whereas B3 was learned from its existing PET inputs.
+
+mkdir -p "$B4_RESULTS/benchmark"
+
+python scripts/benchmark_retrieval_cv.py \
+  --method "B4a_hotspot=$B4_RESULTS/fold_{fold}/B4a/embeddings/B4a_hotspot.npz" \
+  --method "B4a_global=$B4_RESULTS/fold_{fold}/B4a/embeddings/B4a_global.npz" \
+  --method "B3_hotspot=$PREB4_RESULTS/internal_cv/fold_{fold}/embeddings/B3_hotspot.npz" \
+  --method "B3_global=$PREB4_RESULTS/internal_cv/fold_{fold}/embeddings/B3_global.npz" \
+  --method "B2_hotspot=$PREB4_RESULTS/internal_cv/fold_{fold}/embeddings/B2_hotspot.npz" \
+  --method "B1_hotspot=$PREB4_RESULTS/internal_cv/fold_{fold}/embeddings/B1_hotspot.npz" \
+  --method "PET_Original_FirstOrder_Shape=$PREB4_RESULTS/external_baselines/fold_{fold}/PET_Original_FirstOrder_Shape.npz" \
+  --method "MahbodStyle_ResNet50_PET_MIP=$PREB4_RESULTS/external_baselines/frozen/MahbodStyle_ResNet50_PET_MIP.npz" \
+  --method "MahbodStyle_DenseNet121_PET_MIP=$PREB4_RESULTS/external_baselines/frozen/MahbodStyle_DenseNet121_PET_MIP.npz" \
+  --fitted_methods B4a_hotspot,B4a_global,B3_hotspot,B3_global,B2_hotspot,B1_hotspot,PET_Original_FirstOrder_Shape \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B4a_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed "$SEED" \
+  --out_dir "$B4_RESULTS/benchmark"
+
+================================================================================
+SECTION 10. VALIDATE B4a HOTSPOTS ON THE MASK-ALIGNED ROI GRID
+================================================================================
+
+mkdir -p "$B4_RESULTS/hotspot_validation/representations" "$B4_RESULTS/hotspot_validation/evaluation"
+
+python scripts/b4/export_b4a_hotspot_validation_cv.py \
+  --checkpoint_template "$B4_RESULTS/fold_{fold}/B4a/b4a_pet_conch_adapter.pt" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --tile_region_csv "$B4_TILE_REGIONS" \
+  --pet_conch_json_folder "$PET_CONCH_JSON" \
+  --out_dir "$B4_RESULTS/hotspot_validation/representations" \
+  --method_name B4a \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 \
+  --seed "$SEED" \
+  --device "$DEVICE"
+
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B4a \
+  --representations_dir "$B4_RESULTS/hotspot_validation/representations" \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv "$HNE_PHENOTYPES" \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 \
+  --reference_method B4a \
+  --min_region_tiles 2 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed "$SEED" \
+  --out_dir "$B4_RESULTS/hotspot_validation/evaluation"
+
+================================================================================
+SECTION 11. GENERATE B4a RESULTS FIGURES
+================================================================================
+
+python scripts/visualisation/plot_saved_b4_results.py \
+  --results_root "$B4_RESULTS" \
+  --out_dir "$B4_RESULTS/figures" \
+  --reference_method B4a_hotspot \
+  --primary_label Clinical_Stage \
+  --primary_metric mAP@5
+
+find "$B4_RESULTS/figures" -type f \( -name "*.png" -o -name "*.pdf" \) | sort
+cat "$B4_RESULTS/figures/b4_figure_manifest.csv"
+
+================================================================================
+SECTION 12. OPTIONAL B4b DISTILLATION: RUN ONLY AFTER MASK-GRID PET EMBEDDINGS EXIST
+================================================================================
+
+B4b is NOT runnable from the previous imported PET JSON directory unless those
+JSON coordinates exactly match the new B4 mask-aligned candidate grid.
+
+Required additional input:
+    $B4_DATA/tile_embeddings_json/PET_COMPACT_MASKGRID/
+        <PID>_tile_embeddings.json
+
+Each JSON must contain compact PET embeddings extracted at exactly the same
+(z,y,x) tile centres as:
+    $PET_CONCH_JSON/<PID>_tile_embeddings.json
+
+Set this after generating compact PET embeddings on the B4 mask-grid:
+export PET_COMPACT_MASKGRID="$B4_DATA/tile_embeddings_json/PET_COMPACT_MASKGRID"
+
+python scripts/b4/audit_b4_input_coverage.py \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --pet_conch_json_folder "$PET_CONCH_JSON" \
+  --hne_conch_json_folder "$HNE_CONCH_JSON" \
+  --student_pet_json_folder "$PET_COMPACT_MASKGRID" \
+  --out_csv "$B4_DATA/b4b_exact_coordinate_input_audit.csv" \
+  --d_conch_in 512 \
+  --d_student_in 512
+
+# Update B4b fold configs to point to the exact-grid compact PET JSONs.
+python - <<'PY'
+import os
+from pathlib import Path
+import yaml
+for fold in range(1, int(os.environ["N_SPLITS"]) + 1):
+    p = Path(os.environ["B4_CONFIGS"]) / "folds" / f"b4b_fold_{fold}.yaml"
+    cfg = yaml.safe_load(p.read_text())
+    cfg["paths"]["student_pet_json_folder"] = os.environ["PET_COMPACT_MASKGRID"]
+    p.write_text(yaml.safe_dump(cfg, sort_keys=False))
+print("[OK] Updated B4b configs with exact-grid compact PET path.")
+PY
+
+for FOLD in $(seq 1 "$N_SPLITS"); do
+  python scripts/b4/train_b4b_distilled_student.py \
+    --config "$B4_CONFIGS/folds/b4b_fold_${FOLD}.yaml"
+done
+
+# Add B4b methods to a new benchmark output directory.
+mkdir -p "$B4_RESULTS/benchmark_with_b4b"
+
+python scripts/benchmark_retrieval_cv.py \
+  --method "B4a_hotspot=$B4_RESULTS/fold_{fold}/B4a/embeddings/B4a_hotspot.npz" \
+  --method "B4b_hotspot=$B4_RESULTS/fold_{fold}/B4b/embeddings/B4b_hotspot.npz" \
+  --method "B4b_global=$B4_RESULTS/fold_{fold}/B4b/embeddings/B4b_global.npz" \
+  --method "B3_hotspot=$PREB4_RESULTS/internal_cv/fold_{fold}/embeddings/B3_hotspot.npz" \
+  --method "PET_Original_FirstOrder_Shape=$PREB4_RESULTS/external_baselines/fold_{fold}/PET_Original_FirstOrder_Shape.npz" \
+  --fitted_methods B4a_hotspot,B4b_hotspot,B4b_global,B3_hotspot,PET_Original_FirstOrder_Shape \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST" \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B4b_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed "$SEED" \
+  --out_dir "$B4_RESULTS/benchmark_with_b4b"
+
+================================================================================
+SECTION 13. REQUIRED REPORTING BOUNDARIES
+================================================================================
+
+Report B4a accurately:
+    "B4a used a frozen CONCH image encoder as a pathology-derived anchoring
+     space. Only the PET adapter, attention pooler and low-capacity H&E anchor
+     projection were trained within each training fold."
+
+Do not claim:
+    - full CONCH fine-tuning on PET;
+    - spatial PET-to-H&E concordance;
+    - strict architecture-only B4 versus B3 ablation;
+    - blind tumour localisation from the B4 ROI-restricted candidate grid.
+
+Report B4 validation as:
+    "ROI-restricted attention enrichment on a mask-aligned PET candidate grid."
+
+Report B4b only if:
+    - exact coordinate-grid audit passes for every patient;
+    - B4b is trained fold-wise using only the corresponding B4a teacher fit on
+      training-fold patients.
+
+================================================================================
+END OF B4 IMPLEMENTATION RUNBOOK V0.6.9
+================================================================================

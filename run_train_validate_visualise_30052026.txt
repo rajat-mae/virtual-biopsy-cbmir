@@ -1,0 +1,918 @@
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+#Explicit tiling and fixed clustering
+
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_full_cv5_seed8 \
+  --clinical-csv data/clinical_labels_all.csv \
+  --module1-csv data/module1_tiles_all.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 8 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --final-epochs 100 \
+  --alignment-epochs 250 \
+  --top-k 10 \
+  --lesion-threshold 0.00 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --reset \
+  --confirm-reset DELETE_FAIR_PRE_B4_RESULTS
+
+#Implicit tiling and variable clustering
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_full_cv5_seed7_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/tile_embeddings_json/hne"
+
+
+python scripts/implicit_b3/run_b3i_ts_hvox_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 100 \
+  --student-epochs 100 \
+  --fixed-shape 64,64,64 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --max-hne-patches 256 \
+  --max-pet-locations-ot 5000 \
+  --ot-epsilon 0.07 \
+  --ot-iters 40 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --repeat-seeds 1 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+## faithfulness
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_full_cv5_seed7_cv5/cv_manifest_long.csv"
+
+python scripts/validation/run_attention_pseudovoxel_deletion_b3its_hvox.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --windows-drive-map D=/mnt/d \
+  --folds 1,2,3,4,5 \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --deletion-strategies top_attention,random,low_attention \
+  --random-repeats 25 \
+  --ks 3,5,7,10 \
+  --attention-source hot_w \
+  --device cuda
+
+#figure
+cd "$HOME/projects/vb_b4"
+
+python scripts/visualisation/draw_attention_deletion_figures.py \
+  --pseudovoxel-summary results/pre_b4_fair_full_cv5_seed7/attention_pseudovoxel_deletion_b3its_hvox/attention_pseudovoxel_deletion_summary.csv \
+  --tile-summary results/pre_b4_fair_full_cv5_seed7/attention_faithfulness_tile_deletion/attention_tile_deletion_summary.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/visualisations/attention_deletion_analysis_figures
+
+
+##hne validation
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+
+python scripts/validation/run_hotspot_validation_b3its_hvox_with_hne_component_resemblance.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --labels-csv "$LABELS_CSV" \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes_its.csv \
+  --hne-continuous-cols frac_neoplastic,frac_Inflammatory,frac_Connective  \
+  --windows-drive-map D=/mnt/d \
+  --folds 1,2,3,4,5 \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --ks 3,5,7 \
+  --attention-source hot_w \
+  --device cuda
+
+python scripts/validation/plot_hotspot_hne_columnwise_petintensity_panels_v2.py \
+  --in-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox/figures \
+  --primary-k 5 \
+  --hne-cols frac_neoplastic,frac_Inflammatory,frac_Connective
+
+
+##hne resemblance classes
+python scripts/validation/run_hotspot_validation_b3its_hvox_classwise_hne_pet.py \
+  --study-tag "$STUDY_TAG" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes_its.csv \
+  --hne-continuous-cols frac_neoplastic,frac_Inflammatory,frac_Connective \
+  --prototype-names aggressiveness,instability,suppression \
+  --folds 1,2,3,4,5 \
+  --top-fraction 0.20 \
+  --attention-source hot_w
+
+
+
+
+python scripts/validation/run_hotspot_validation_b3its_hvox_classwise_hne_pet.py \
+  --study-tag "$STUDY_TAG" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes_its_b.csv \
+--hne-continuous-cols nuclei_density_per_1e5_px__mean,Size.Area__mean__mean,Shape.Eccentricity__mean__mean,Shape.Solidity__mean__mean,Nucleus.Haralick.Entropy.Mean__mean__mean \
+  --prototype-names aggressiveness,instability,suppression \
+  --folds 1,2,3,4,5 \
+  --top-fraction 0.20 \
+  --attention-source hot_w
+
+
+python scripts/validation/plot_hotspot_classwise_histomics_pet_two_panel.py \
+  --in-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox/figures \
+  --prototype-names aggressiveness,instability,suppression \
+  --hne-cols nuclei_density_per_1e5_px__mean,Size.Area__mean__mean,Shape.Eccentricity__mean__mean,Shape.Solidity__mean__mean,Nucleus.Haralick.Entropy.Mean__mean__mean
+
+
+## tumour volume comp
+python scripts/validation/run_hotspot_validation_b3its_hvox_classwise_hne_pet_all_splits.py \
+  --study-tag pre_b4_fair_full_cv5_seed7 \
+  --cv-manifest-csv data/splits/pre_b4_fair_full_cv5_seed7_cv5/cv_manifest_long.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes_its.csv \
+  --hne-continuous-cols frac_neoplastic,frac_Inflammatory,frac_Connective \
+  --prototype-names aggressiveness,instability,suppression \
+  --folds 1,2,3,4,5 \
+  --query-split all \
+  --top-fraction 0.20 \
+  --attention-source hot_w \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox_all_splits
+
+
+
+python scripts/validation/plot_stageIII_IV_pet_intensity_over_volume_and_hotspot_by_fold_all_train_val_test_v2.py \
+  --classwise-csv results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox_all_splits/hotspot_class_hne_pet_per_patient.csv \
+  --labels-csv data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/clinical_labels_common.csv \
+  --cv-manifest-csv data/splits/pre_b4_fair_full_cv5_seed7_cv5/cv_manifest_long.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/hotspot_validation_b3its_hvox_all_splits/figures \
+  --prototype-order aggressiveness,instability,suppression \
+  --stage-col Clinical_Stage \
+  --stages III,IV \
+  --panel-a-mode volume \
+  --tumour-intensity-col active_pet_mean \
+  --tumour-volume-col n_active_locations \
+  --panel-a-label "Tumour Volume"
+
+
+
+
+
+## Visualization
+export VOL_MANIFEST="data/$STUDY_TAG/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/$STUDY_TAG/visualisations/B3iTS_HVox_painted_hotspots_vs_pet"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py \
+    --volume_manifest_csv "$VOL_MANIFEST" \
+    --cv_manifest_csv "$CV_MANIFEST" \
+    --checkpoint_pt "results/$STUDY_TAG/internal_cv_b3i_ts_hvox/fold_$FOLD/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out_dir "$VIS_OUT/fold_$FOLD" \
+    --tumour_label 1 \
+    --mask_axis_order zyx \
+    --max_voxels 20000 \
+    --sampling_mode top_pet \
+    --save_npz
+done
+
+##BenchMark
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference-method B3iTS_HVox_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_common_b1b2b3_external_hvox"
+
+
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export BENCH_ROOT="results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox"
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables" \
+  --primary-metric "mAP" \
+  --primary-k 3
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/subgroup_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables" \
+  --primary-metric "mAP" \
+  --primary-k 5
+
+
+
+python scripts/draw_across_fold_panels_k3_k5_k7.py \
+  --csv results/pre_b4_fair_full_cv5_seed7/benchmark_common_b1b2b3_external_hvox/summary_tables/across_fold_mean_std_by_k.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/benchmark_common_b1b2b3_external_hvox/summary_tables \
+  --ks 3,5,7 
+
+python scripts/draw_across_fold_panels_k3_k5_k7_with_stats_uncertainty.py \
+  --csv results/pre_b4_fair_full_cv5_seed7/benchmark_common_b1b2b3_external_hvox/summary_tables/fold_metrics_with_metric_base_and_k.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/benchmark_common_b1b2b3_external_hvox/summary_tables  \
+  --ks 3,5,7 \
+  --metrics mAP,nDCG,MRR \
+  --reference-method B3iTS_HVox_hotspot \
+  --uncertainty ci95 \
+  --n-perm 10000
+
+#Phenotype comparision
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CLINICAL_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+
+python scripts/analysis/compare_aggression_proportion_survival.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --survival-col auto \
+  --explicit-hotspot-csv auto \
+  --hvox-hotspot-csv auto \
+  --aggressive-pattern "aggress" \
+  --out-dir "results/${STUDY_TAG}/phenotype_survival_aggression_comparison"
+
+#dinov2 fine-tuning
+
+#seeding once
+conda activate dinov2_rad
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+
+python scripts/dinov2_rad/export_dinov2_pet_feature_cache.py \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --out-dir "/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache" \
+  --checkpoint-pt "$DINO_CKPT" \
+  --dinov2-repo-dir "$DINO_REPO" \
+  --backbone-name dinov2_vitb14_reg \
+  --base-resize 336 \
+  --backbone-native-img-size auto \
+  --bag-size 16 \
+  --eval-chunk-size 4 \
+  --clip-percentiles 1,99 \
+  --min-nonzero-pixels-per-slice 16 \
+  --bbox-margin 4 \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --device cuda \
+  --use-amp \
+  --feature-dtype float16 \
+  --skip-existing \
+  --manifest-every 5
+
+
+
+
+##
+
+###Train
+
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/${STUDY_TAG}/tile_embeddings_json/hne"
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+
+python scripts/implicit_b3/run_b3i_ts_hvox_dinov2_context_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 50 \
+  --student-epochs 75 \
+  --batch-size 4 \
+  --lr 5e-5 \
+  --projection-dim 128 \
+  --pet-hidden-dim 256 \
+  --context-layers 2 \
+  --context-heads 4 \
+  --context-ff-dim 1024 \
+  --context-dropout 0.10 \
+  --positional-dropout 0.05 \
+  --max-pet-locations-ot 2048 \
+  --ot-epsilon 0.05 \
+  --ot-iters 40 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --teacher-fusion-weight 0.5 \
+  --diversity-weight 0.03 \
+  --sparsity-weight 0.0 \
+  --batch-balance-weight 1.0 \
+  --token-balance-weight 0.5 \
+  --min-prototype-fraction 0.03 \
+  --grad-clip-norm 1.0 \
+  --device cuda
+
+
+
+
+## without context
+python scripts/implicit_b3/run_b3i_ts_hvox_dinov2_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 100 \
+  --student-epochs 100 \
+  --batch-size 4 \
+  --projection-dim 128 \
+  --pet-hidden-dim 256 \
+  --max-hne-patches 128 \
+  --max-pet-locations-ot 1024 \
+  --ot-epsilon 0.07 \
+  --ot-iters 50 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --diversity-weight 0.05 \
+  --sparsity-weight 0.0 \
+  --batch-balance-weight 1.25 \
+  --token-balance-weight 0.75 \
+  --min-prototype-fraction 0.05 \
+  --repeat-seeds 1 \
+  --device cuda
+
+
+#Benchmark
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_dino.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference-method B3iTS_HVox_DINO_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_common_b1b2b3_external_hvox_dino"
+
+##
+export BENCH_ROOT="results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox_dino"
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/fold_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 3
+
+
+python scripts/visualisation/summarise_fold_metrics_mean_std.py \
+  --input-csv "$BENCH_ROOT/benchmark/subgroup_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/subgroup_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 5
+
+
+##DINO visualization
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/${STUDY_TAG}/visualisations/B3iTS_HVox_DINO_token_hotspots"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_hvox_dinov2_token_hotspots.py \
+    --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+    --volume-manifest-csv "$VOL_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2/fold_${FOLD}/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out-dir "$VIS_OUT/fold_${FOLD}" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --max-patients 30 \
+    --max-slices 8 \
+    --device cpu
+done
+
+
+##3d
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/${STUDY_TAG}/visualisations/B3iTS_HVox_DINO_3D_hotspots"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_hvox_dinov2_3d_hotspots_with_pet.py \
+    --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+    --volume-manifest-csv "$VOL_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2/fold_${FOLD}/checkpoints/best_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out-dir "$VIS_OUT/fold_${FOLD}" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --max-patients 30 \
+    --max-pet-voxels 8000 \
+    --max-token-boxes 1500 \
+    --confidence-threshold 0.00 \
+    --pet-sampling-mode top_pet \
+    --device cpu \
+    --save-npz
+done
+
+#phenotype
+export CLINICAL_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/analysis/compare_aggression_proportion_survival_dino.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --survival-col auto \
+  --explicit-hotspot-csv auto \
+  --hvox-hotspot-csv auto \
+  --aggressive-pattern "aggress" \
+  --out-dir "results/${STUDY_TAG}/phenotype_survival_aggression_comparison_dino"
+
+
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CLINICAL_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+
+export B123_HOTSPOT_CSV="results/${STUDY_TAG}/visualisations/internal_saved_hotspot_labels_top30/B1/fold_1/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+python scripts/analysis/compare_aggression_proportion_survival_dino.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --survival-col auto \
+  --explicit-hotspot-csv "$B123_HOTSPOT_CSV" \
+  --hvox-hotspot-csv auto \
+  --aggressive-pattern "aggress" \
+  --out-dir "results/${STUDY_TAG}/phenotype_survival_aggression_comparison_dino"
+
+
+##Faiss
+
+conda activate vb_faiss_1
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_faiss.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --no-dino \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --query-split test \
+  --db-splits train,val \
+  --ks 1,3,5,7,10 \
+  --faiss-metric l2 \
+  --reference-method B3iTS_HVox_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export BENCH_ROOT="results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox"
+
+python scripts/visualisation/summarise_faiss_retrieval_metrics_tables_only.py \
+  --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/fold_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 3
+
+python scripts/visualisation/summarise_faiss_retrieval_metrics_tables_only.py \
+  --input-csv "$BENCH_ROOT/benchmark/subgroup_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/subgroup_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 5
+
+conda activate vb_faiss_1
+cd "$HOME/projects/vb_b4"
+
+python scripts/draw_across_fold_panels_k3_k5_k7_with_stats_uncertainty.py \
+  --csv results/pre_b4_fair_full_cv5_seed7/benchmark_faiss_common_b1b2b3_external_hvox/benchmark/fold_metrics_long.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/figures_k3_k5_k7_stats_uncertainty \
+  --ks 3,5,7 \
+  --metrics mAP,nDCG,MRR \
+  --reference-method B3iTS_HVox_hotspot \
+  --uncertainty ci95 \
+  --n-perm 10000
+
+
+#Context_benchmark faiss
+
+conda activate vb_faiss_1
+cd "$HOME/projects/vb_b4"
+
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_faiss_with_dino_ctx.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --query-split test \
+  --db-splits train,val \
+  --ks 1,3,5,7,10 \
+  --faiss-metric cosine \
+  --reference-method B3iTS_HVox_DINO_CTX_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 7 \
+  --out-dir "results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox_dino_ctx"
+
+export BENCH_ROOT="results/${STUDY_TAG}/benchmark_faiss_common_b1b2b3_external_hvox_dino_ctx"
+
+python scripts/visualisation/summarise_faiss_retrieval_metrics_tables_only.py \
+  --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" \
+  --out-dir "$BENCH_ROOT/summary_tables/fold_metrics" \
+  --primary-metric "mAP" \
+  --primary-k 3
+
+#visluaizations
+conda activate vb_b4
+export STUDY_TAG="pre_b4_fair_full_cv5_seed7"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/${STUDY_TAG}/visualisations/B3iTS_HVox_DINO_3D_hotspots_context"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_hvox_dinov2_3d_hotspots_with_pet.py \
+    --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+    --volume-manifest-csv "$VOL_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2_context/fold_${FOLD}/checkpoints/best_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out-dir "$VIS_OUT/fold_${FOLD}" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --max-patients 30 \
+    --max-pet-voxels 8000 \
+    --max-token-boxes 1500 \
+    --confidence-threshold 0.00 \
+    --pet-sampling-mode top_pet \
+    --device cpu \
+    --save-npz
+done
+
+#Figure
+python scripts/draw_across_fold_panels_k3_k5_k7.py \
+  --csv results/pre_b4_fair_full_cv5_seed7/benchmark_faiss_common_b1b2b3_external_hvox_dino_ctx/benchmark/faiss_metrics_summary.csv \
+  --out-dir results/pre_b4_fair_full_cv5_seed7/benchmark_faiss_common_b1b2b3_external_hvox_dino_ctx/summary_tables \
+  --ks 3,5,7 
+
+
+
+######################
+
+####################
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+
+python scripts/implicit_b3/run_b3i_teacher_student_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --prototype-counts 3,4,5 \
+  --teacher-epochs 100 \
+  --student-epochs 100 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --selection-mode hybrid \
+  --stability-repeats 2 \
+  --ari-k-penalty 0.01 \
+  --alignment-weight 0.10 \
+  --distill-weight-for-selection 0.25 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.25 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+
+
+###
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+
+python scripts/implicit_b3/run_b3i_pipeline_ari.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --prototype-counts 3,4,5 \
+  --epochs 30 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --selection-mode ari \
+  --stability-repeats 3 \
+  --ari-k-penalty 0.01 \
+  --min-active-prototype-fraction 0.50 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+
+#K selection forced
+
+python scripts/implicit_b3/run_b3i_pipeline_cached.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --prototype-counts 2,3,4 \
+  --epochs 25 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_attention_faithfulness_tile_deletion_patch_v095.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_fair_pre_b4.py \
+  scripts/validation/run_attention_tile_deletion_cv.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+python -m py_compile \
+  scripts/run_fair_pre_b4.py \
+  scripts/validation/run_attention_tile_deletion_cv.py \
+  scripts/baselines/extract_original_pet_radiomics_from_manifest.py \
+  scripts/baselines/export_tabular_baseline_npz.py
+
+#Training
+python scripts/run_fair_pre_b4.py \
+  --study-tag pre_b4_fair_treatment_cv5_seed2 \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-dir data/tile_embeddings_json/PET \
+  --hne-dir data/tile_embeddings_json/hne \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --device cpu \
+  --n-splits 5 \
+  --seed 2 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage \
+  --treatment-col Treatment_Group \
+  --treatment-variable-prefix Treatment_Group \
+  --add-treatment-to-benchmark \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --top-k 30 \
+  --lesion-threshold 0.05 \
+  --min-region-tiles 2 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --attention-deletion-fractions 0.05,0.10,0.20,0.30 \
+  --attention-deletion-random-repeats 25 \
+  --attention-deletion-ks 5,10 \
+  --visualise-methods B1,B2,B3 \
+  --reset \
+  --confirm-reset DELETE_FAIR_PRE_B4_RESULTS
+
+
+#Inference
+export STUDY_TAG=pre_b4_fair_treatment_cv5_seed2
+
+python scripts/validation/run_attention_tile_deletion_cv.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "data/fair_pre_b4/$STUDY_TAG/clinical_labels_common.csv" \
+  --cv-manifest-csv "data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv" \
+  --module1-csv "data/fair_pre_b4/$STUDY_TAG/module1_tiles_common.csv" \
+  --pet-json-folder "data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET" \
+  --config-root "configs/$STUDY_TAG/cv" \
+  --results-root "results/$STUDY_TAG" \
+  --out-dir "results/$STUDY_TAG/attention_faithfulness_tile_deletion" \
+  --methods B1,B2,B3 \
+  --folds 1,2,3,4,5 \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --deletion-strategies top_attention,random,low_attention \
+  --random-repeats 25 \
+  --ks 5,10 \
+  --device cpu \
+  --seed 2 \
+  --n-boot 1000
+
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+python scripts/visualisation/plot_retrieval_result_comparisons.py \
+  --study-tag "$STUDY_TAG" \
+  --labels Clinical_Stage,Survival,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --primary-k 5 \
+  --primary-metric mAP@k_mean \
+  --reference-method B3_hotspot \
+  --internal-methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP
+
+
+
+
+
+
+
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_voxel_logic"
+
+#plotiing
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_priority_labeltransfer"
+export LABEL_COL="phenotype_label"
+
+
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_priority_labeltransfer"
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export HOTSPOT_LABELS_CSV="results/$STUDY_TAG/visualisations/internal_saved_hotspot_labels_top30/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.00 \
+  --label_col "$LABEL_COL" \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+export PET_JSON_FOLDER="data/fair_pre_b4/$STUDY_TAG/tile_embeddings_json/PET"
+export VISUAL_PET_MANIFEST="results/$STUDY_TAG/visual_pet_values/visual_pet_manifest.csv"
+export FIXED_OUT_DIR="results/$STUDY_TAG/visualisations/internal_native_pet_top30_priority_labeltransfer"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$VISUAL_PET_MANIFEST" \
+  --out_dir "$FIXED_OUT_DIR" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --volume_axis_order zyx \
+  --align_coord_to_pet_bbox center \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.00 \
+  --label_col "$LABEL_COL" \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip

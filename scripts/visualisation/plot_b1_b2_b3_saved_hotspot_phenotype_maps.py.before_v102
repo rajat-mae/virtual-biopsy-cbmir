@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""Auto-axis voxel plotter for B1/B2/B3 saved PET hotspot labels.
+
+This replacement keeps the logic of the earlier working voxel plotter while
+fixing the current failure mode where method panels remain grey.
+
+Why the previous version can fail
+---------------------------------
+The working notebook code assumes the PET volume array is indexed as (Z,Y,X),
+and saved tile coordinates are also (z,y,x). In the current repository, some
+NIfTI arrays are effectively indexed as (X,Y,Z), while the saved hotspot CSV
+still stores coordinates as (z,y,x). If the plotter uses the wrong axis mapping,
+tiles are painted into the wrong part of the array and then disappear when
+restricted to the PET lesion mask.
+
+What this script does
+---------------------
+For each patient, it tests both axis mappings:
+
+  zyx: array index = (z,y,x)
+  xyz: array index = (x,y,z)
+
+It chooses the mapping that gives the largest overlap between saved top-k
+hotspot tiles and the PET lesion mask. It then plots:
+  - PET lesion panel from original PET values;
+  - B1/B2/B3 panels with grey lesion context;
+  - opaque coloured saved top-k hotspot labels restricted to lesion mask.
+
+The output audit reports the selected axis mapping and the number of painted
+voxels per method/tile.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+from matplotlib.ticker import FormatStrFormatter
+from matplotlib import colors as mcolors
+
+
+CANON_LABELS = ["Tumour Aggressiveness", "Tumour Instability", "Tumour Suppression"]
+
+LABEL_COLOURS = {
+    "Tumour Aggressiveness": "#ff851b",
+    "Tumor Aggressiveness": "#ff851b",
+    "Aggressiveness": "#ff851b",
+    "aggressiveness": "#ff851b",
+    "Tumour Instability": "#0074d9",
+    "Tumor Instability": "#0074d9",
+    "Instability": "#0074d9",
+    "instability": "#0074d9",
+    "Tumour Suppression": "#2ecc40",
+    "Tumor Suppression": "#2ecc40",
+    "Suppression": "#2ecc40",
+    "suppression": "#2ecc40",
+    "0": "#2ecc40",
+    "1": "#0074d9",
+    "2": "#ff851b",
+}
+
+ID_TO_LABEL = {
+    0: "Tumour Suppression",
+    1: "Tumour Instability",
+    2: "Tumour Aggressiveness",
+}
+
+PROB_COL_TO_LABEL = {
+    "p_aggressiveness": "Tumour Aggressiveness",
+    "p_tumour_aggressiveness": "Tumour Aggressiveness",
+    "prob_aggressiveness": "Tumour Aggressiveness",
+    "p_instability": "Tumour Instability",
+    "p_tumour_instability": "Tumour Instability",
+    "prob_instability": "Tumour Instability",
+    "p_suppression": "Tumour Suppression",
+    "p_tumour_suppression": "Tumour Suppression",
+    "prob_suppression": "Tumour Suppression",
+}
+
+
+def read_csv_robust(path: str | Path) -> pd.DataFrame:
+    last = None
+    for enc in ("utf-8", "cp1252", "latin1"):
+        try:
+            return pd.read_csv(path, encoding=enc)
+        except UnicodeDecodeError as exc:
+            last = exc
+    raise last if last else RuntimeError(f"Could not read {path}")
+
+
+def parse_list(text: str) -> list[str]:
+    return [x.strip() for x in str(text).split(",") if x.strip()]
+
+
+def numeric_key(value: Any) -> str:
+    m = re.findall(r"\d+", str(value))
+    if not m:
+        return ""
+    return str(int(m[-1])) if m[-1].strip("0") else "0"
+
+
+def norm_label(value: Any) -> str:
+    s = str(value).strip()
+    if s == "Tumor Aggressiveness":
+        return "Tumour Aggressiveness"
+    if s == "Tumor Instability":
+        return "Tumour Instability"
+    if s == "Tumor Suppression":
+        return "Tumour Suppression"
+    low = s.lower()
+    if "aggress" in low:
+        return "Tumour Aggressiveness"
+    if "instab" in low:
+        return "Tumour Instability"
+    if "supp" in low:
+        return "Tumour Suppression"
+    return s
+
+
+def make_palette(labels: list[str]) -> dict[str, str]:
+    labels = sorted(set(norm_label(x) for x in labels if str(x).strip()))
+    fallback = plt.get_cmap("tab10")
+    out: dict[str, str] = {}
+    j = 0
+    for lab in labels:
+        if lab in LABEL_COLOURS:
+            out[lab] = LABEL_COLOURS[lab]
+        else:
+            out[lab] = mcolors.to_hex(fallback(j % 10))
+            j += 1
+    return out
+
+
+def find_col(df: pd.DataFrame, candidates: list[str], required: bool = True) -> str | None:
+    for c in candidates:
+        if c in df.columns:
+            return c
+    lower = {str(c).lower(): c for c in df.columns}
+    for c in candidates:
+        if c.lower() in lower:
+            return lower[c.lower()]
+    if required:
+        raise SystemExit(f"[FAIL] Missing one of {candidates}. Available columns: {list(df.columns)}")
+    return None
+
+
+def parse_drive_maps(items: list[str]) -> dict[str, Path]:
+    maps: dict[str, Path] = {}
+    for item in items:
+        if "=" not in item:
+            continue
+        drive, root = item.split("=", 1)
+        maps[drive.strip().rstrip(":").upper()] = Path(root.strip())
+    return maps
+
+
+def map_path(raw: Any, drive_maps: dict[str, Path]) -> Path:
+    text = str(raw).strip()
+    p = Path(text)
+    if p.exists():
+        return p
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", text)
+    if m:
+        drive = m.group(1).upper()
+        tail = m.group(2).replace("\\", "/")
+        return drive_maps.get(drive, Path(f"/mnt/{drive.lower()}")) / tail
+    return p
+
+
+def load_nifti(path: Path) -> np.ndarray:
+    try:
+        import nibabel as nib
+    except Exception as exc:
+        raise SystemExit(f"[FAIL] nibabel is required: {exc}")
+    return np.asarray(nib.load(str(path)).get_fdata(), dtype=np.float32)
+
+
+def build_mask(vol: np.ndarray, lesion_threshold: float, mask_percentile: float | None, pet_mask_mode: str) -> np.ndarray:
+    finite = np.isfinite(vol)
+    if not np.any(finite):
+        return np.zeros_like(vol, dtype=bool)
+    if pet_mask_mode == "nonzero":
+        mask = finite & (vol != 0)
+        if np.any(mask):
+            return mask
+    if mask_percentile is not None:
+        thr = float(np.percentile(vol[finite], mask_percentile))
+    else:
+        thr = float(lesion_threshold) * float(np.nanmax(vol[finite]))
+    mask = finite & (vol > thr)
+    if not np.any(mask):
+        mask = finite & (vol != 0)
+    return mask
+
+
+def load_json_coord_set(folder: Path, patient_id: str) -> set[tuple[int, int, int]]:
+    candidates = [folder / f"{patient_id}_tile_embeddings.json", folder / f"{patient_id}.json"]
+    nk = numeric_key(patient_id)
+    if nk:
+        candidates += [
+            folder / f"{nk}_tile_embeddings.json",
+            folder / f"SOG{int(nk):03d}_tile_embeddings.json",
+            folder / f"SOG{nk}_tile_embeddings.json",
+        ]
+    found = next((p for p in candidates if p.exists()), None)
+    if found is None and nk:
+        for p in sorted(folder.glob("*.json")):
+            if numeric_key(p.name) == nk:
+                found = p
+                break
+    coords: set[tuple[int, int, int]] = set()
+    if found is None:
+        return coords
+    try:
+        obj = json.loads(found.read_text(encoding="utf-8"))
+    except Exception:
+        return coords
+    if isinstance(obj, list):
+        for rec in obj:
+            if isinstance(rec, dict) and isinstance(rec.get("coord"), (list, tuple)) and len(rec["coord"]) >= 3:
+                z, y, x = rec["coord"][:3]
+                coords.add((int(round(float(z))), int(round(float(y))), int(round(float(x)))))
+    return coords
+
+
+def phenotype_from_row(row: pd.Series) -> str:
+    for col in ("phenotype_label", "inferred_label", "predicted_label", "tile_label", "top_pet_tile_subtype", "label"):
+        if col in row.index and pd.notna(row[col]):
+            txt = str(row[col]).strip()
+            if txt:
+                return norm_label(txt)
+    for col in ("phenotype_id", "predicted_class", "class_id", "subtype_id"):
+        if col in row.index and pd.notna(row[col]):
+            try:
+                return ID_TO_LABEL.get(int(row[col]), str(int(row[col])))
+            except Exception:
+                return norm_label(row[col])
+    return "Unknown"
+
+
+def top_labels_from_row(row: pd.Series, top_k: int) -> list[str]:
+    if top_k <= 1:
+        return [phenotype_from_row(row)]
+
+    lower_to_actual = {str(c).lower(): c for c in row.index}
+    vals: list[tuple[str, float]] = []
+    for prob_col, lab in PROB_COL_TO_LABEL.items():
+        actual = lower_to_actual.get(prob_col.lower())
+        if actual is not None and pd.notna(row[actual]):
+            try:
+                vals.append((lab, float(row[actual])))
+            except Exception:
+                pass
+    if vals:
+        vals = sorted(vals, key=lambda x: x[1], reverse=True)
+        return [lab for lab, _ in vals[:top_k]]
+    return [phenotype_from_row(row)]
+
+
+def arr_index(z: int, y: int, x: int, axis_order: str) -> tuple[int, int, int]:
+    if axis_order == "zyx":
+        return z, y, x
+    if axis_order == "xyz":
+        return x, y, z
+    raise ValueError(axis_order)
+
+
+def in_bounds(idx: tuple[int, int, int], shape: tuple[int, int, int]) -> bool:
+    return all(0 <= idx[i] < shape[i] for i in range(3))
+
+
+def tile_overlap_count(
+    mask: np.ndarray,
+    z: int,
+    y: int,
+    x: int,
+    tile_size: int,
+    axis_order: str,
+    lesion_filter_mode: str,
+    min_frac: float,
+) -> int:
+    hits = 0
+    total = 0
+    for zz in range(z, z + tile_size):
+        for yy in range(y, y + tile_size):
+            for xx in range(x, x + tile_size):
+                idx = arr_index(zz, yy, xx, axis_order)
+                if in_bounds(idx, mask.shape):
+                    total += 1
+                    if bool(mask[idx]):
+                        hits += 1
+    if total == 0:
+        return 0
+    if lesion_filter_mode == "center":
+        idx = arr_index(z + tile_size // 2, y + tile_size // 2, x + tile_size // 2, axis_order)
+        return hits if in_bounds(idx, mask.shape) and bool(mask[idx]) else 0
+    if lesion_filter_mode == "frac":
+        return hits if hits / float(total) >= float(min_frac) else 0
+    return hits
+
+
+def choose_axis_order(
+    labels: pd.DataFrame,
+    methods: list[str],
+    mask: np.ndarray,
+    args: argparse.Namespace,
+    z_col: str,
+    y_col: str,
+    x_col: str,
+    rank_col: str,
+    method_col: str,
+) -> tuple[str, dict[str, int]]:
+    candidates = ["zyx", "xyz"] if args.volume_axis_order == "auto" or args.auto_rescue_axis else [args.volume_axis_order]
+    scores: dict[str, int] = {}
+    for axis in candidates:
+        total = 0
+        for method in methods:
+            mdf = labels[labels[method_col].astype(str).str.upper() == method].sort_values(rank_col).head(args.top_k)
+            for _, row in mdf.iterrows():
+                total += tile_overlap_count(
+                    mask=mask,
+                    z=int(row[z_col]),
+                    y=int(row[y_col]),
+                    x=int(row[x_col]),
+                    tile_size=args.tile_size,
+                    axis_order=axis,
+                    lesion_filter_mode=args.lesion_filter_mode,
+                    min_frac=args.min_frac,
+                )
+        scores[axis] = int(total)
+
+    if args.volume_axis_order != "auto" and not args.auto_rescue_axis:
+        return args.volume_axis_order, scores
+
+    # Prefer explicitly requested order if tied, otherwise largest overlap.
+    requested = args.volume_axis_order if args.volume_axis_order in {"zyx", "xyz"} else None
+    best = max(scores.items(), key=lambda kv: (kv[1], 1 if kv[0] == requested else 0))[0]
+    if requested and scores.get(requested, 0) > 0:
+        best = requested
+    elif requested and scores.get(requested, 0) == 0 and scores.get(best, 0) > 0:
+        # rescue to the other mapping
+        pass
+    return best, scores
+
+
+def display_occ(mask: np.ndarray, axis_order: str) -> np.ndarray:
+    if axis_order == "zyx":
+        return np.transpose(mask, (2, 1, 0))
+    return mask
+
+
+def display_face(face: np.ndarray, axis_order: str) -> np.ndarray:
+    if axis_order == "zyx":
+        return np.transpose(face, (2, 1, 0, 3))
+    return face
+
+
+def lesion_display_coords(mask: np.ndarray, axis_order: str) -> np.ndarray:
+    coords = np.argwhere(mask)
+    if coords.size == 0:
+        return coords
+    if axis_order == "zyx":
+        return coords[:, [2, 1, 0]]
+    return coords[:, [0, 1, 2]]
+
+
+def configure_axes(ax, coords_xyz: np.ndarray) -> None:
+    if coords_xyz.size == 0:
+        return
+    mins = coords_xyz.min(axis=0)
+    maxs = coords_xyz.max(axis=0)
+    cx, cy, cz = (mins + maxs) / 2.0
+    max_range = max(float(maxs[0] - mins[0]), float(maxs[1] - mins[1]), float(maxs[2] - mins[2])) / 2.0
+    limit = max(max_range * 1.2, 1.0)
+    ax.set_xlim(cx - limit, cx + limit)
+    ax.set_ylim(cy - limit, cy + limit)
+    ax.set_zlim(cz - limit, cz + limit)
+    ax.set_xlabel("X")
+    ax.set_ylabel("Y")
+    ax.set_zlabel("Z")
+    ax.set_xticks(ax.get_xlim())
+    ax.set_yticks(ax.get_ylim())
+    ax.set_zticks(ax.get_zlim())
+    ax.xaxis.set_major_formatter(FormatStrFormatter("%.0f"))
+    ax.yaxis.set_major_formatter(FormatStrFormatter("%.0f"))
+    ax.zaxis.set_major_formatter(FormatStrFormatter("%.0f"))
+
+
+def paint_tile(
+    labels_vol: np.ndarray,
+    mask: np.ndarray,
+    z: int,
+    y: int,
+    x: int,
+    labs: list[str],
+    label_to_idx: dict[str, int],
+    args: argparse.Namespace,
+    axis_order: str,
+) -> dict[str, int]:
+    labs = [norm_label(lab) for lab in labs if str(lab).strip()]
+    if not labs:
+        return {}
+
+    overlap = tile_overlap_count(
+        mask=mask,
+        z=z,
+        y=y,
+        x=x,
+        tile_size=args.tile_size,
+        axis_order=axis_order,
+        lesion_filter_mode=args.lesion_filter_mode,
+        min_frac=args.min_frac,
+    )
+    if overlap <= 0 and not args.paint_outside_mask_when_no_overlap:
+        return {}
+
+    counts: dict[str, int] = {}
+    K = len(labs)
+    # Banded along physical X dimension.
+    width = max(1, args.tile_size // K)
+    band_edges = [x + i * width for i in range(K)] + [x + args.tile_size]
+
+    for k_i, lab in enumerate(labs):
+        if lab not in label_to_idx:
+            continue
+        bx0, bx1 = band_edges[k_i], band_edges[k_i + 1]
+        for zz in range(z, z + args.tile_size):
+            for yy in range(y, y + args.tile_size):
+                for xx in range(bx0, bx1):
+                    idx = arr_index(zz, yy, xx, axis_order)
+                    if not in_bounds(idx, labels_vol.shape):
+                        continue
+                    if not args.no_restrict_to_lesion:
+                        if bool(mask[idx]):
+                            labels_vol[idx] = label_to_idx[lab]
+                            counts[lab] = counts.get(lab, 0) + 1
+                        elif args.paint_outside_mask_when_no_overlap and overlap <= 0:
+                            labels_vol[idx] = label_to_idx[lab]
+                            counts[lab] = counts.get(lab, 0) + 1
+                    else:
+                        labels_vol[idx] = label_to_idx[lab]
+                        counts[lab] = counts.get(lab, 0) + 1
+    return counts
+
+
+def plot_patient(
+    patient_id: str,
+    patient_labels: pd.DataFrame,
+    methods: list[str],
+    vol: np.ndarray,
+    mask: np.ndarray,
+    args: argparse.Namespace,
+    z_col: str,
+    y_col: str,
+    x_col: str,
+    rank_col: str,
+    method_col: str,
+    fold_col: str | None,
+    json_coords: set[tuple[int, int, int]],
+    out_dir: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    axis_order, axis_scores = choose_axis_order(
+        labels=patient_labels,
+        methods=methods,
+        mask=mask,
+        args=args,
+        z_col=z_col,
+        y_col=y_col,
+        x_col=x_col,
+        rank_col=rank_col,
+        method_col=method_col,
+    )
+
+    coords_xyz = lesion_display_coords(mask, axis_order=axis_order)
+    if coords_xyz.size == 0:
+        raise ValueError("empty lesion mask")
+
+    vol_min = float(np.nanmin(vol))
+    vol_max = float(np.nanmax(vol))
+    normed = (vol - vol_min) / (vol_max - vol_min + 1e-8)
+    rgba_pet = plt.cm.hot(normed)
+    rgba_pet[..., 3] = 1.0
+
+    fold_text = ""
+    if fold_col is not None and fold_col in patient_labels.columns:
+        folds = sorted(patient_labels[fold_col].dropna().astype(int).unique().tolist())
+        if len(folds) == 1:
+            fold_text = f" | fold {folds[0]}"
+
+    ncols = 1 + len(methods)
+    fig = plt.figure(figsize=(5.2 * ncols, 6.0))
+    fig.suptitle(f"{patient_id}{fold_text} | top-{args.top_k} saved PET hotspot labels", fontsize=14, fontweight="bold")
+
+    ax = fig.add_subplot(1, ncols, 1, projection="3d")
+    ax.set_title("PET lesion\n(original values)")
+    ax.voxels(
+        display_occ(mask, axis_order),
+        facecolors=display_face(rgba_pet, axis_order),
+        edgecolors=None,
+    )
+    mappable = plt.cm.ScalarMappable(cmap="hot")
+    mappable.set_array(vol[mask])
+    cbar = fig.colorbar(mappable, ax=ax, fraction=0.02, pad=0.04, location="left")
+    cbar.set_label("PET intensity", fontsize=10)
+    configure_axes(ax, coords_xyz)
+
+    base_rgb = np.array([0.8, 0.8, 0.85], dtype=float)
+    legend_labels: list[str] = []
+    overlap_rows: list[dict[str, Any]] = []
+    composition_rows: list[dict[str, Any]] = []
+    subclass_summary: dict[str, Any] = {
+        "patient_id": patient_id,
+        "PET_voxels_total": int(np.count_nonzero(mask)),
+        "selected_axis_order": axis_order,
+        "axis_overlap_scores_json": json.dumps(axis_scores),
+    }
+
+    total_label_rows = 0
+    total_painted = 0
+    pretty = {
+        "B1": "B1: distilled baseline",
+        "B2": "B2: raw-space pseudo-label",
+        "B3": "B3: aligned pseudo-label",
+    }
+
+    for panel_i, method in enumerate(methods, start=2):
+        ax = fig.add_subplot(1, ncols, panel_i, projection="3d")
+        ax.set_title(pretty.get(method, method))
+
+        mdf = patient_labels[patient_labels[method_col].astype(str).str.upper() == method].sort_values(rank_col).head(args.top_k)
+        total_label_rows += int(len(mdf))
+
+        present: list[str] = []
+        for _, row in mdf.iterrows():
+            present.extend(top_labels_from_row(row, args.label_bands_top_k))
+        present = [norm_label(x) for x in present if str(x).strip()]
+        label_to_idx = {lab: i for i, lab in enumerate(sorted(set(present)))}
+
+        labels_vol = np.full(mask.shape, fill_value=-1, dtype=np.int16)
+        method_counts: dict[str, int] = {}
+
+        for _, row in mdf.iterrows():
+            z, y, x = int(row[z_col]), int(row[y_col]), int(row[x_col])
+            labs = top_labels_from_row(row, args.label_bands_top_k)
+            counts = paint_tile(labels_vol, mask, z, y, x, labs, label_to_idx, args, axis_order=axis_order)
+            painted = int(sum(counts.values()))
+            for lab, n in counts.items():
+                method_counts[lab] = method_counts.get(lab, 0) + int(n)
+
+            overlap_rows.append(
+                {
+                    "patient_id": patient_id,
+                    "method": method,
+                    "hotspot_rank": int(row[rank_col]),
+                    "z": z,
+                    "y": y,
+                    "x": x,
+                    "selected_axis_order": axis_order,
+                    "axis_overlap_scores_json": json.dumps(axis_scores),
+                    "coord_in_pet_json": bool((z, y, x) in json_coords),
+                    "phenotype_label": ";".join(norm_label(x) for x in labs),
+                    "tile_mask_overlap_voxels": int(tile_overlap_count(mask, z, y, x, args.tile_size, axis_order, args.lesion_filter_mode, args.min_frac)),
+                    "painted_voxels": painted,
+                    "painted_any": painted > 0,
+                }
+            )
+
+        occ = mask.copy()
+        face = np.zeros(occ.shape + (4,), dtype=float)
+        face[occ, :3] = base_rgb
+        face[occ, 3] = args.context_alpha
+
+        palette = make_palette(list(label_to_idx.keys()))
+        for lab, idxv in label_to_idx.items():
+            sel = (labels_vol == idxv) & (occ | args.no_restrict_to_lesion | args.paint_outside_mask_when_no_overlap)
+            if np.any(sel):
+                face[sel, :3] = np.asarray(mcolors.to_rgb(palette.get(lab, "#aaaaaa")), dtype=float)
+                face[sel, 3] = args.paint_alpha
+                legend_labels.append(lab)
+
+        ax.voxels(
+            display_occ(occ | (labels_vol >= 0), axis_order),
+            facecolors=display_face(face, axis_order),
+            edgecolors=None,
+        )
+        configure_axes(ax, coords_xyz)
+
+        method_total = int(sum(method_counts.values()))
+        total_painted += method_total
+
+        for lab in CANON_LABELS:
+            n = int(method_counts.get(lab, 0))
+            composition_rows.append(
+                {
+                    "patient_id": patient_id,
+                    "method": method,
+                    "phenotype_label": lab,
+                    "painted_voxels": n,
+                    "painted_percent_of_pet": round(100.0 * n / max(1, int(np.count_nonzero(mask))), 3),
+                    "painted_percent_within_method": round(100.0 * n / max(1, method_total), 3),
+                    "n_topk_rows": int(len(mdf)),
+                    "selected_axis_order": axis_order,
+                }
+            )
+            short = lab.replace("Tumour ", "").lower()
+            subclass_summary[f"{method}_{short}_vox"] = n
+            subclass_summary[f"{method}_{short}_pct_pet"] = round(100.0 * n / max(1, int(np.count_nonzero(mask))), 3)
+
+        subclass_summary[f"{method}_painted_voxels_total"] = method_total
+        subclass_summary[f"{method}_painted_pct_pet"] = round(100.0 * method_total / max(1, int(np.count_nonzero(mask))), 3)
+
+    if legend_labels:
+        palette = make_palette(legend_labels)
+        handles = [Patch(color=palette[lab], label=lab) for lab in sorted(set(legend_labels))]
+        fig.legend(handles=handles, title="Inferred labels", bbox_to_anchor=(0.985, 0.92), loc="upper right", fontsize=8, title_fontsize=8)
+
+    fig.text(
+        0.01,
+        0.02,
+        f"Grey = PET lesion context; colours = saved top-k PET phenotype annotations. Axis mapping selected: {axis_order}.",
+        ha="left",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.04, 0.985, 0.92))
+
+    fold_part = fold_text.replace(" | ", "_").replace(" ", "") if fold_text else ""
+    stem = f"{patient_id}{fold_part}_{'_'.join(methods)}_autoaxis_hotspots_top{args.top_k}"
+    png = out_dir / f"{stem}.png"
+    pdf = out_dir / f"{stem}.pdf"
+    fig.savefig(png, dpi=300, bbox_inches="tight")
+    fig.savefig(pdf, bbox_inches="tight")
+    plt.close(fig)
+
+    fig_row = {
+        "patient_id": patient_id,
+        "status": "plotted",
+        "selected_axis_order": axis_order,
+        "axis_overlap_scores_json": json.dumps(axis_scores),
+        "n_pet_lesion_voxels": int(np.count_nonzero(mask)),
+        "n_topk_label_rows": int(total_label_rows),
+        "n_painted_voxels_total_across_methods": int(total_painted),
+        "png": str(png),
+        "pdf": str(pdf),
+    }
+    return fig_row, overlap_rows, composition_rows, subclass_summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hotspot_labels_csv", "--attention_csv", dest="hotspot_labels_csv", required=True)
+    parser.add_argument("--pet_json_folder", required=True)
+    parser.add_argument("--source_pet_manifest_csv", required=True)
+    parser.add_argument("--out_dir", required=True)
+    parser.add_argument("--patient_ids", default="")
+    parser.add_argument("--methods", default="B1,B2,B3")
+    parser.add_argument("--folds", default="")
+    parser.add_argument("--top_k", type=int, default=30)
+    parser.add_argument("--tile_size", type=int, default=5)
+    parser.add_argument("--coord_mode", choices=["start"], default="start")
+    parser.add_argument("--pet_mask_mode", choices=["threshold", "nonzero"], default="threshold")
+    parser.add_argument("--lesion_threshold", type=float, default=0.05)
+    parser.add_argument("--mask_percentile", type=float, default=None)
+    parser.add_argument("--lesion_filter_mode", choices=["any", "center", "frac"], default="any")
+    parser.add_argument("--min_frac", type=float, default=0.10)
+    parser.add_argument("--volume_axis_order", choices=["auto", "zyx", "xyz"], default="auto")
+    parser.add_argument("--auto_rescue_axis", action="store_true", default=True)
+    parser.add_argument("--disable_auto_rescue_axis", dest="auto_rescue_axis", action="store_false")
+    parser.add_argument("--no_restrict_to_lesion", action="store_true")
+    parser.add_argument("--paint_outside_mask_when_no_overlap", action="store_true")
+    parser.add_argument("--label_bands_top_k", type=int, default=1)
+    parser.add_argument("--context_alpha", type=float, default=0.06)
+    parser.add_argument("--paint_alpha", type=float, default=0.82)
+    parser.add_argument("--windows_drive_map", action="append", default=[])
+    parser.add_argument("--duplicate_patient_policy", choices=["skip", "first", "error"], default="skip")
+    parser.add_argument("--save_subclass_percentages_csv", default="")
+    args = parser.parse_args()
+
+    labels = read_csv_robust(args.hotspot_labels_csv)
+    if labels.empty:
+        raise SystemExit("[FAIL] Hotspot labels CSV is empty.")
+
+    pid_col = find_col(labels, ["patient_id", "pid"])
+    method_col = find_col(labels, ["method"], required=False)
+    fold_col = find_col(labels, ["fold"], required=False)
+    rank_col = find_col(labels, ["hotspot_rank", "rank", "attention_rank"], required=False)
+    z_col = find_col(labels, ["z", "coord_z", "pet_z"])
+    y_col = find_col(labels, ["y", "coord_y", "pet_y"])
+    x_col = find_col(labels, ["x", "coord_x", "pet_x"])
+
+    labels = labels.copy()
+    labels[pid_col] = labels[pid_col].astype(str).str.strip()
+    if method_col is None:
+        labels["method"] = "B3"
+        method_col = "method"
+    labels[method_col] = labels[method_col].astype(str).str.upper().str.strip()
+    if rank_col is None:
+        labels["hotspot_rank"] = labels.groupby([pid_col, method_col]).cumcount() + 1
+        rank_col = "hotspot_rank"
+    labels[rank_col] = pd.to_numeric(labels[rank_col], errors="coerce").fillna(999999).astype(int)
+
+    methods = [m.upper() for m in parse_list(args.methods)]
+    labels = labels[labels[method_col].isin(methods)].copy()
+    if args.folds and fold_col is not None:
+        wanted = {int(x) for x in parse_list(args.folds)}
+        labels = labels[labels[fold_col].astype(int).isin(wanted)].copy()
+    if labels.empty:
+        raise SystemExit("[FAIL] No labels remain after method/fold filtering.")
+
+    labels = labels.sort_values([pid_col, method_col, rank_col])
+    labels = labels.groupby([pid_col, method_col], as_index=False).head(args.top_k)
+
+    manifest = read_csv_robust(args.source_pet_manifest_csv)
+    man_pid_col = find_col(manifest, ["patient_id", "pid"])
+    pet_col = find_col(manifest, ["pet_path", "PET_path", "image_path", "nii_path", "pet_nii", "pet"])
+    manifest = manifest.copy()
+    manifest[man_pid_col] = manifest[man_pid_col].astype(str).str.strip()
+
+    dup = manifest[manifest[man_pid_col].duplicated(keep=False)]
+    if not dup.empty:
+        if args.duplicate_patient_policy == "error":
+            raise SystemExit("[FAIL] Duplicate patient IDs in source PET manifest.")
+        if args.duplicate_patient_policy == "skip":
+            dup_ids = set(dup[man_pid_col].astype(str))
+            manifest = manifest[~manifest[man_pid_col].isin(dup_ids)].copy()
+        else:
+            manifest = manifest.drop_duplicates(man_pid_col, keep="first").copy()
+
+    drive_maps = parse_drive_maps(args.windows_drive_map)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pet_json_folder = Path(args.pet_json_folder)
+
+    patient_ids = parse_list(args.patient_ids) if args.patient_ids else sorted(labels[pid_col].astype(str).unique())
+
+    fig_rows: list[dict[str, Any]] = []
+    overlap_all: list[dict[str, Any]] = []
+    comp_all: list[dict[str, Any]] = []
+    subclass_all: list[dict[str, Any]] = []
+
+    for patient_id in patient_ids:
+        patient_labels = labels[labels[pid_col].astype(str) == str(patient_id)].copy()
+        if patient_labels.empty:
+            fig_rows.append({"patient_id": patient_id, "status": "no_hotspot_labels"})
+            continue
+
+        man = manifest[manifest[man_pid_col].astype(str) == str(patient_id)]
+        if man.empty:
+            nk = numeric_key(patient_id)
+            man = manifest[manifest[man_pid_col].map(numeric_key) == nk]
+        if len(man) != 1:
+            fig_rows.append({"patient_id": patient_id, "status": f"manifest_match_count_{len(man)}"})
+            continue
+
+        pet_path = map_path(man.iloc[0][pet_col], drive_maps)
+        if not pet_path.exists():
+            fig_rows.append({"patient_id": patient_id, "status": "pet_path_missing", "pet_path": str(pet_path)})
+            continue
+
+        try:
+            vol = load_nifti(pet_path)
+        except Exception as exc:
+            fig_rows.append({"patient_id": patient_id, "status": "pet_load_failed", "message": str(exc), "pet_path": str(pet_path)})
+            continue
+
+        if vol.ndim != 3:
+            fig_rows.append({"patient_id": patient_id, "status": f"pet_not_3d_shape_{vol.shape}", "pet_path": str(pet_path)})
+            continue
+
+        mask = build_mask(vol, args.lesion_threshold, args.mask_percentile, args.pet_mask_mode)
+        if not np.any(mask):
+            fig_rows.append({"patient_id": patient_id, "status": "empty_pet_mask", "pet_path": str(pet_path)})
+            continue
+
+        json_coords = load_json_coord_set(pet_json_folder, patient_id)
+        try:
+            fig_row, overlap_rows, comp_rows, subclass_row = plot_patient(
+                patient_id=patient_id,
+                patient_labels=patient_labels,
+                methods=methods,
+                vol=vol,
+                mask=mask,
+                args=args,
+                z_col=z_col,
+                y_col=y_col,
+                x_col=x_col,
+                rank_col=rank_col,
+                method_col=method_col,
+                fold_col=fold_col,
+                json_coords=json_coords,
+                out_dir=out_dir,
+            )
+            fig_row["pet_path"] = str(pet_path)
+            fig_rows.append(fig_row)
+            overlap_all.extend(overlap_rows)
+            comp_all.extend(comp_rows)
+            subclass_all.append(subclass_row)
+        except Exception as exc:
+            fig_rows.append({"patient_id": patient_id, "status": "plot_failed", "message": str(exc), "pet_path": str(pet_path)})
+
+    fig_df = pd.DataFrame(fig_rows)
+    overlap_df = pd.DataFrame(overlap_all)
+    comp_df = pd.DataFrame(comp_all)
+    subclass_df = pd.DataFrame(subclass_all)
+
+    fig_df.to_csv(out_dir / "legacy_native_hotspot_figure_audit.csv", index=False)
+    overlap_df.to_csv(out_dir / "legacy_native_hotspot_coordinate_overlap_audit.csv", index=False)
+    comp_df.to_csv(out_dir / "legacy_native_hotspot_phenotype_composition.csv", index=False)
+
+    subclass_csv = Path(args.save_subclass_percentages_csv) if args.save_subclass_percentages_csv else out_dir / "panelc_subclass_percentages.csv"
+    if not subclass_df.empty:
+        subclass_df.sort_values("patient_id").to_csv(subclass_csv, index=False)
+
+    plotted = fig_df[fig_df["status"].astype(str) == "plotted"] if not fig_df.empty else pd.DataFrame()
+    if plotted.empty:
+        raise SystemExit(f"[FAIL] No patient figures plotted. Review {out_dir / 'legacy_native_hotspot_figure_audit.csv'}")
+
+    print(f"[OK] Plotted {len(plotted)} patient figure(s) to {out_dir}")
+    print(f"[OK] Figure audit: {out_dir / 'legacy_native_hotspot_figure_audit.csv'}")
+    print(f"[OK] Coordinate audit: {out_dir / 'legacy_native_hotspot_coordinate_overlap_audit.csv'}")
+    print(f"[OK] Phenotype composition: {out_dir / 'legacy_native_hotspot_phenotype_composition.csv'}")
+    print(f"[OK] Subclass percentages: {subclass_csv}")
+
+
+if __name__ == "__main__":
+    main()

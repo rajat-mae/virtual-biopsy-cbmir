@@ -1,0 +1,36 @@
+baselines:
+  PET_radiomics:
+    status: runnable_in_this_repo
+    category: handcrafted_3d_pet
+    extraction_script: scripts/baselines/extract_pet_radiomics.py
+    caveat: Requires lesion masks; fit imputation and scaling on gallery split only.
+  Mahbod_ResNet50_PET_MIP:
+    status: runnable_pet_adaptation
+    publication: Mahbod et al. 2025, Engineering Applications of Artificial Intelligence 150:110571
+    upstream_repository: https://github.com/masih4/MedImageRetrieval
+    extraction_script: scripts/baselines/extract_pet_mip_backbone.py
+    model_argument: resnet50
+    caveat: PET-MIP transfer baseline, not original-dataset reproduction.
+  Mahbod_DenseNet121_PET_MIP:
+    status: runnable_pet_adaptation
+    publication: Mahbod et al. 2025, Engineering Applications of Artificial Intelligence 150:110571
+    upstream_repository: https://github.com/masih4/MedImageRetrieval
+    extraction_script: scripts/baselines/extract_pet_mip_backbone.py
+    model_argument: densenet121
+    caveat: PET-MIP transfer baseline, not original-dataset reproduction.
+  Denner_FM_export:
+    status: requires_upstream_feature_export
+    publication: Denner et al. 2024, arXiv:2403.06567
+    upstream_repository: https://github.com/MIC-DKFZ/foundation-models-for-cbmir
+    import_script: scripts/baselines/import_embeddings.py
+    caveat: Declare chosen model, checkpoint and PET rendering adaptation.
+  RadiomicsRetrieval_img:
+    status: requires_upstream_local_run
+    publication: Na et al. 2025, MICCAI, pages 556-566
+    upstream_repository: https://github.com/nainye/RadiomicsRetrieval
+    import_script: scripts/baselines/import_radiomicsretrieval_db.py
+    caveat: Published on CT/MRI; application to PET is local domain transfer/adaptation.
+  RegionMIR:
+    status: protocol_reference_not_implemented
+    publication: Lee et al. 2023, arXiv:2305.05598
+    caveat: Do not claim direct comparison until an implementation/checkpoint is reproducibly executed.

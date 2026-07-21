@@ -1,0 +1,134 @@
+# B3iTS v1.5.1: initialise PET-only student from teacher PET encoder
+
+This patch improves the H&E-label-constrained B3iTS training.
+
+## What changed
+
+Previously, after the multimodal teacher was trained, the PET-only student was created from random initialisation:
+
+```python
+student = Student().to(device)
+```
+
+Now, immediately after constructing the student, the student PET branch is initialised from the trained teacher PET branch:
+
+```python
+student.pet.load_state_dict(teacher.pet.state_dict(), strict=False)
+```
+
+This means the student starts from the teacher's H&E-constrained PET representation instead of learning the 3D PET encoder from scratch.
+
+## Why this matters
+
+The teacher PET encoder has already learned PET features under:
+
+```text
+PET-H&E contrastive alignment
+H&E phenotype-distribution constraint
+prototype regularisation
+```
+
+The student then fine-tunes this PET branch under:
+
+```text
+embedding distillation
+prototype-map distillation
+H&E-label distribution matching
+weak H&E contrastive alignment
+```
+
+This should improve stability, reduce prototype collapse, and make the PET-only student a true distilled version of the multimodal teacher.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3its_hne_label_teacher_init_v151.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_ts_hne_label_constrained.py
+python -m py_compile scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py
+```
+
+## Smoke test
+
+```bash
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+python scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1 \
+  --teacher-epochs 3 \
+  --student-epochs 3 \
+  --fixed-shape 32,32,32 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+During student training you should now see a line like:
+
+```text
+[INIT] Student PET branch initialised from teacher PET branch (rep=0, status=ok, missing=0, unexpected=0)
+```
+
+## Practical run
+
+```bash
+python scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 25 \
+  --student-epochs 35 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --repeat-seeds 1 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## New audit file
+
+Per repeat, the trainer writes:
+
+```text
+results/$STUDY_TAG/internal_cv_b3i_ts_hne_label/fold_<fold>/student_init_from_teacher_pet_rep<rep>.csv
+```
+
+It records whether the teacher PET branch was copied completely.
+
+## Outputs
+
+Same as v1.5.0:
+
+```text
+results/$STUDY_TAG/internal_cv_b3i_ts_hne_label/fold_*/
+  checkpoints/best_student_model.pt
+  embeddings/B3iTS_HNElabel_hotspot.npz
+  embeddings/B3iTS_HNElabel_global.npz
+  hotspots/b3its_hne_label_hotspot_assignments.csv
+```

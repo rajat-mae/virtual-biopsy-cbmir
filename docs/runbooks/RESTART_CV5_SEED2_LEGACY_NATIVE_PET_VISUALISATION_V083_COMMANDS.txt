@@ -1,0 +1,253 @@
+================================================================================
+CORRECTED DIAGNOSIS + PLOT: USE THE WORKING LEGACY SPATIAL CONVENTION V0.8.3
+Study: pre_b4_common_cohort_cv5_seed2
+================================================================================
+
+DIAGNOSIS FROM YOUR PREVIOUS WORKING CODE
+-----------------------------------------
+Your earlier plotting code did two spatial operations that the recent scripts
+changed incorrectly:
+
+1. It loaded the PET NIfTI and directly treated its array axes as Z,Y,X:
+
+       vol = nib.load(str(nii_path)).get_fdata()
+       Z, Y, X = vol.shape
+       submask = mask[z:z+5, y:y+5, x:x+5]
+
+   It did NOT transpose the NIfTI array before applying JSON coordinates.
+
+2. It displayed the PET lesion directly from the continuous lesion-masked PET
+   image:
+
+       thr = lesion_threshold * np.nanmax(vol)
+       mask = vol > thr
+       ax1.voxels(np.transpose(mask, (2,1,0)), ...)
+
+   It did NOT restrict Panel A to a JSON block union.
+
+The failed recent plotter first transposed the PET array and then intersected
+the PET display with the JSON block union. This explains why every patient
+reported:
+
+       no_nonzero_pet_values_within_json_blocks
+
+The replacement script restores the working coordinate/display convention but
+uses current B1/B2/B3 saved PET-only phenotype labels, not a new PET-H&E match.
+
+================================================================================
+1. INSTALL THE REPLACEMENT PLOTTER
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_legacy_native_coordinate_plot_fix_patch_v083.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. DEFINE THE CORRECT FIVE-FOLD SEED-2 PATHS
+================================================================================
+
+export STUDY_TAG="pre_b4_common_cohort_cv5_seed2"
+export RESULTS_ROOT="results/$STUDY_TAG"
+
+export HOTSPOT_LABELS_CSV="$RESULTS_ROOT/visualisations/B1_B2_B3_saved_hotspot_labels/b1_b2_b3_hotspot_labels_test_long_all_folds.csv"
+
+export PET_SOURCE_MANIFEST_DIR="data/source_manifests/pet_original_values_cv5_seed2"
+export SOURCE_PET_MANIFEST="$PET_SOURCE_MANIFEST_DIR/pet_original_value_manifest.csv"
+export PATIENT_ID_MAP="$PET_SOURCE_MANIFEST_DIR/hotspot_to_pet_source_id_map.csv"
+
+# Locate the five-fold config folder still stored under the earlier source run,
+# if it has not been renamed.
+export SOURCE_RUN_TAG="pre_b4_common_cohort_cv3_seed2"
+if [ -f "configs/$SOURCE_RUN_TAG/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/$SOURCE_RUN_TAG/cv"
+elif [ -f "configs/$STUDY_TAG/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/$STUDY_TAG/cv"
+elif [ -f "configs/cv/b3_fold_5.yaml" ]; then
+  export CONFIG_ROOT="configs/cv"
+else
+  echo "[FAIL] Cannot locate B3 fold-5 configuration."
+  exit 1
+fi
+
+export PET_JSON_FOLDER="$(python - <<'PY'
+import os, yaml
+with open(os.path.join(os.environ["CONFIG_ROOT"], "b3_fold_1.yaml"), "r") as handle:
+    cfg = yaml.safe_load(handle)
+print(cfg["paths"]["pet_json_folder"])
+PY
+)"
+
+for FILE in "$HOTSPOT_LABELS_CSV" "$SOURCE_PET_MANIFEST" "$PATIENT_ID_MAP"; do
+  test -s "$FILE" && echo "[OK] $FILE" || { echo "[FAIL] Missing/empty: $FILE"; exit 1; }
+done
+test -d "$PET_JSON_FOLDER" || { echo "[FAIL] Missing PET JSON folder: $PET_JSON_FOLDER"; exit 1; }
+
+export OUTPUT_DIR="$RESULTS_ROOT/visualisations/B1_B2_B3_legacy_native_pet_hotspots"
+
+================================================================================
+3. PLOT A SINGLE PATIENT FIRST TO CONFIRM THE RESTORED SPATIAL CONVENTION
+================================================================================
+
+rm -rf "$OUTPUT_DIR/single_patient_check"
+mkdir -p "$OUTPUT_DIR/single_patient_check"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR/single_patient_check" \
+  --patient_ids SOG238 \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+python - <<'PY'
+import os
+import pandas as pd
+
+path = os.path.join(
+    os.environ["OUTPUT_DIR"],
+    "single_patient_check",
+    "legacy_native_hotspot_overlap_summary_by_method.csv"
+)
+audit = pd.read_csv(path)
+print(audit.to_string(index=False))
+assert (audit["n_painted_voxels"] > 0).all(), (
+    "SOG238 remains unpainted under the restored legacy-native coordinate convention. "
+    "Only then proceed to the separate coordinate diagnostic."
+)
+print("[OK] SOG238 paints correctly under the previous working spatial convention.")
+PY
+
+================================================================================
+4. GENERATE ALL FIVE-FOLD B1/B2/B3 QUALITATIVE FIGURES
+================================================================================
+
+rm -rf "$OUTPUT_DIR/all_patients"
+mkdir -p "$OUTPUT_DIR/all_patients"
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR/all_patients" \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --pet_mask_mode threshold \
+  --lesion_threshold 0.05 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+5. AUDIT ALL OUTPUTS
+================================================================================
+
+python - <<'PY'
+import os
+import pandas as pd
+
+folder = os.path.join(os.environ["OUTPUT_DIR"], "all_patients")
+figures = pd.read_csv(os.path.join(folder, "legacy_native_hotspot_figure_audit.csv"))
+tiles = pd.read_csv(os.path.join(folder, "legacy_native_hotspot_overlap_summary_by_method.csv"))
+
+print("[INFO] Figure status:")
+print(figures["status"].value_counts(dropna=False).to_string())
+
+print("\n[INFO] Per-method painting summary:")
+print(
+    tiles.groupby("method", as_index=False)
+         .agg(
+             n_patient_panels=("patient_id", "size"),
+             n_panels_with_paint=("n_painted_voxels", lambda x: int((x > 0).sum())),
+             median_painted_voxels=("n_painted_voxels", "median"),
+             total_painted_voxels=("n_painted_voxels", "sum"),
+         )
+         .to_string(index=False)
+)
+
+bad = tiles[tiles["n_painted_voxels"] == 0]
+if not bad.empty:
+    bad.to_csv(os.path.join(folder, "unpainted_patient_method_panels.csv"), index=False)
+    print("\n[WARNING] Some panels have no painted overlap:")
+    print(bad.to_string(index=False))
+    raise SystemExit(
+        "Review only the failed cases; do not change the coordinate convention "
+        "for successfully painted cases."
+    )
+
+print("\n[OK] All plotted patient/method panels contain saved phenotype overlays.")
+PY
+
+================================================================================
+6. OPTIONAL: SHOW ALL NON-ZERO RETAINED PET VOXELS RATHER THAN 5% THRESHOLD
+================================================================================
+
+# The reference-style figure uses --pet_mask_mode threshold --lesion_threshold 0.05.
+# Use this alternative only when you want to show every retained non-zero PET
+# voxel in the lesion-masked PET source.
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py \
+  --hotspot_labels_csv "$HOTSPOT_LABELS_CSV" \
+  --pet_json_folder "$PET_JSON_FOLDER" \
+  --source_pet_manifest_csv "$SOURCE_PET_MANIFEST" \
+  --patient_id_map_csv "$PATIENT_ID_MAP" \
+  --out_dir "$OUTPUT_DIR/nonzero_pet_sensitivity" \
+  --patient_ids SOG238 \
+  --methods B1,B2,B3 \
+  --top_k 10 \
+  --tile_size 5 \
+  --coord_mode start \
+  --pet_mask_mode nonzero \
+  --zero_epsilon 0.0 \
+  --windows_drive_map D=/mnt/d \
+  --duplicate_patient_policy skip
+
+================================================================================
+OUTPUTS
+================================================================================
+
+$OUTPUT_DIR/all_patients/
+  <patient>_fold<fold>_B1_B2_B3_legacy_native_pet_hotspots_top10.png/.pdf
+  legacy_native_hotspot_coordinate_overlap_audit.csv
+  legacy_native_hotspot_overlap_summary_by_method.csv
+  legacy_native_hotspot_figure_audit.csv
+  legacy_native_hotspot_phenotype_composition.csv
+  legacy_native_visualisation_protocol.json
+
+================================================================================
+UPDATED FIGURE LEGEND
+================================================================================
+
+Comparative held-out PET hotspot phenotype maps for the B1, B2 and B3 PET-only
+student representations in the five-fold seed-2 study. The PET panel shows
+continuous voxel values from the lesion-masked PET image using the native
+array-indexing convention retained in the original working visualisation. The
+B1, B2 and B3 panels show saved top-attention phenotype attributions at
+PET-tile coordinates validated against the PET embedding JSON input, with each
+tile label displayed only over PET lesion voxels in the corresponding native
+5×5×5 block. Unlike the earlier exploratory visualisation, no PET-to-H&E
+rematching or within-tile top-k band splitting was applied. The displayed
+phenotypes remain model-derived weak attributions rather than spatially
+registered histopathology.
+
+================================================================================
+END OF V0.8.3
+================================================================================

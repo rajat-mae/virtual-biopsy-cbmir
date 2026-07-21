@@ -1,0 +1,251 @@
+================================================================================
+PATCH V0.6.2: SOURCE-PROVENANCE ROI VALIDATION + PRE-SPLIT ROI ELIGIBILITY FILTER
+THREE-FOLD PRE-B4 STUDY
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHY THE CURRENT MASK-OVERLAP STEP MUST NOT SIMPLY EXCLUDE PATIENTS
+------------------------------------------------------------------
+The latest output reports:
+
+    tile records written: 3095
+    patients evaluated:   81
+    patients failing tumour/clean-normal eligibility: 81
+
+Because every patient fails, this is not an isolated data-quality issue. It
+indicates that the saved PET embedding coordinates are not registered to the
+original full-volume NIfTI mask coordinate grid under the current geometric
+overlap configuration.
+
+Your PET inputs are already available as separate ROI-derived exports:
+    data/tile_embeddings_json/PET          = lesion/tumour PET tiles
+    data/tile_embeddings_json/PET_normal   = normal-oesophagus PET tiles
+
+The scientifically honest alternative is:
+
+    --roi-assignment-mode source_provenance
+
+In this mode:
+    lesion-source retained tiles      -> tumour
+    PET_normal-only retained tiles    -> normal_clean
+    shared coordinates                 -> lesion retained; normal duplicate dropped
+
+This validates attention enrichment between pre-defined tumour and normal
+oesophageal ROI tile sets. It must NOT be described as independent full-volume
+spatial tumour localisation.
+
+PATCH ADDITIONS
+---------------
+The main script now accepts:
+
+    --roi-assignment-mode mask_overlap|source_provenance
+    --min-region-tiles 2
+    --exclude-roi-ineligible-before-split
+
+Any patient still lacking sufficient lesion-source or normal-only tiles is
+excluded BEFORE the CV3 manifest is generated. Consequently, B1/B2/B3,
+external PET baselines and hotspot validation use the same final patient set.
+The post-training hotspot export re-reads only final retained patient IDs, so
+pre-split exclusions cannot be silently reintroduced.
+
+================================================================================
+1. INSTALL CUMULATIVE PATCH V0.6.2
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_source_provenance_roi_filter_patch_v062.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/run_pre_b4_main.py --help \
+  | grep -E 'roi-assignment-mode|min-region-tiles|exclude-roi-ineligible|overlap-conflict-policy|n-splits'
+
+================================================================================
+2. OPTIONAL: VERIFY THAT THE PREVIOUS FAILURE AFFECTED THE FULL COHORT
+================================================================================
+
+# Run before resetting only if the earlier generated ROI assignment CSV remains.
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+path = Path("data/pre_b4_common_cohort_cv3_seed0/tile_region_assignments_broad_roi.csv")
+if not path.exists():
+    print("[INFO] Prior mask-overlap tile assignment output is absent; proceed to restart.")
+else:
+    x = pd.read_csv(path)
+    print("\nMask-overlap region counts from the failed run:")
+    print(x["region"].value_counts(dropna=False).to_string())
+    counts = x.pivot_table(index="patient_id", columns="region", values="z", aggfunc="count", fill_value=0)
+    for col in ["tumour", "normal_clean"]:
+        if col not in counts.columns:
+            counts[col] = 0
+    counts["eligible_ge2_each"] = (counts["tumour"] >= 2) & (counts["normal_clean"] >= 2)
+    print("\nPatients with >=2 tumour and >=2 clean-normal tiles:", int(counts["eligible_ge2_each"].sum()), "/", len(counts))
+    print("\nThis confirms whether mask-grid coordinate mapping is feasible for the saved PET JSONs.")
+PY
+
+================================================================================
+3. RESTART CLEAN CV3 SMOKE TEST USING SOURCE-PROVENANCE ROI ASSIGNMENT
+================================================================================
+
+# Clinical_Stage already stores grouped classes I/II, III and IV.
+# No additional stage grouping is applied.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+4. REVIEW FINAL COHORT AND ROI EXCLUSIONS BEFORE FULL TRAINING
+================================================================================
+
+cat data/pre_b4_common_cohort_cv3_seed0/hotspot_roi_assignment_protocol.json
+
+cat data/pre_b4_common_cohort_cv3_seed0/roi_eligibility_filter_protocol.json
+
+echo ""
+echo "Patients excluded for inadequate lesion/normal-only tile counts:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/roi_ineligible_patients_excluded_before_split.csv \
+  | less -S
+
+echo ""
+echo "Final cohort summary:"
+cat data/pre_b4_common_cohort_cv3_seed0/complete_case_cohort_summary.json
+
+echo ""
+echo "Final Clinical_Stage counts after ROI filtering:"
+cat data/pre_b4_common_cohort_cv3_seed0/stratification_counts_after_roi_filter_Clinical_Stage.csv
+
+echo ""
+echo "Final ROI tile eligibility:"
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/hotspot_localisation_region_eligibility.csv \
+  | less -S
+
+find results/pre_b4_common_cohort_cv3_seed0/smoke_internal_cv/fold_1 \
+  -name "student_pet_only.pt" -print
+
+================================================================================
+5. COMPLETE THREE-FOLD PRE-B4 ANALYSIS
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+6. NEW/UPDATED AUDIT OUTPUTS
+================================================================================
+
+data/pre_b4_common_cohort_cv3_seed0/
+    hotspot_roi_assignment_protocol.json
+        Declares whether validation used mask overlap or source provenance.
+
+    roi_ineligible_patients_excluded_before_split.csv
+        Patients excluded because they lacked sufficient tumour or normal-only
+        tiles under the selected validation definition.
+
+    roi_eligibility_filter_protocol.json
+        Records that exclusions occurred before the CV split and were applied
+        identically across all methods.
+
+    pet_normal_shared_coordinate_drops.csv
+        Shared coordinates dropped from normal while lesion vectors were kept.
+
+    pet_embedding_merge_conflicts.csv
+        Shared coordinates with non-equivalent lesion/normal embeddings.
+
+    hotspot_localisation_region_eligibility.csv
+        Final per-patient tumour and normal-clean candidate tile counts.
+
+================================================================================
+7. REPORTING LANGUAGE
+================================================================================
+
+Because this patched run uses source provenance rather than geometric mask
+overlap, report it as follows:
+
+"Because the previously generated lesion and normal-oesophagus PET tile exports
+did not retain coordinates registered to the original whole-volume mask grid,
+the tumour-versus-normal analysis was performed as an ROI-stratified attention
+enrichment analysis. Tiles retained from the lesion-derived PET export were
+treated as tumour candidates, whereas tiles unique to the normal-oesophagus
+export after lesion-priority overlap handling were treated as normal
+comparators. Patients without at least two tiles in both ROI-derived sets were
+excluded before cross-validation splitting, and all retrieval and comparator
+methods were evaluated on the resulting common cohort."
+
+Do not describe this analysis as independent spatial tumour localisation.
+That claim requires re-extraction of PET embeddings on a common full-volume
+coordinate system and subsequent mask-overlap testing.
+
+================================================================================
+END OF PATCH V0.6.2 GUIDE
+================================================================================

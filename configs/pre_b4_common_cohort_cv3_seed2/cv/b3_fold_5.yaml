@@ -1,0 +1,55 @@
+experiment_name: b3_pet_student_aligned_pseudolabel_cv_fold_5
+paths:
+  pet_json_folder: data/tile_embeddings_json/PET
+  hne_json_folder: data/tile_embeddings_json/hne
+  module1_tiles_csv: data/pre_b4_common_cohort_cv3_seed2/module1_tiles_common.csv
+  split_manifest: /home/rajat/projects/vb_b4/data/splits/pre_b4_common_cohort_cv3_seed2_cv5/fold_5.csv
+  out_dir: /home/rajat/projects/vb_b4/results/pre_b4_common_cohort_cv3_seed2/internal_cv/fold_5/B3
+model:
+  d_pet_in: 512
+  d_he_in: 512
+  d_model: 32
+  k_pet: 4
+  k_he: 4
+  k_rna: 2
+  n_layers: 1
+  n_heads: 2
+  d_ff: 128
+alignment:
+  enabled: true
+  projection_dim: 32
+  hidden_dim: 0
+  epochs: 250
+  lr: 0.001
+  weight_decay: 0.01
+  temperature: 0.07
+  minimum_tile_similarity: 0.0
+  objective: patient_level_symmetric_infonce
+  fit_partition: train_only
+  freeze_before_teacher_supervision: true
+training:
+  device: cpu
+  seed: 2
+  teacher_epochs: 1000
+  student_epochs: 1000
+  lr: 0.003
+  weight_decay: 0.01
+  legacy_reset_teacher_optimizer_each_epoch: false
+  distillation_temperature: 1.0
+  xm_temperature: 0.07
+loss_weights:
+  teacher_hotspot: 1.0
+  teacher_cross_modal_infonce: 0.0
+  teacher_tile_pseudo: 1.0
+  student_pointer: 1.0
+  student_hotspot: 1.0
+  student_hotspot_embedding: 0.5
+  student_supervised: 0.5
+  student_tile_subtype: 1.0
+preprocessing:
+  data_mode: json_embeddings
+  module1_score_threshold: 0.0
+  pet_input: embeddings
+  rna_used: false
+  tile_pseudo_from_he: false
+  aligned_tile_pseudo_from_he: true

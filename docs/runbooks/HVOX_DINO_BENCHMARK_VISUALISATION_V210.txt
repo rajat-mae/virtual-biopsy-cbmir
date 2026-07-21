@@ -1,0 +1,76 @@
+# HVox-DINO benchmark, visualisation and phenotype analysis v2.1.0
+
+## Install
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_hvox_dino_benchmark_visualisation_v210.zip -d "$HOME/projects/vb_b4"
+python -m py_compile scripts/benchmark/run_common_cohort_retrieval_benchmark_dino.py
+python -m py_compile scripts/analysis/compare_aggression_proportion_survival_dino.py
+python -m py_compile scripts/visualisation/plot_b3its_hvox_dinov2_token_hotspots.py
+```
+
+## Benchmark
+```bash
+export STUDY_TAG="pre_b4_fair_full_cv5_seed6"
+export CV_MANIFEST="data/splits/${STUDY_TAG}_cv5/cv_manifest_long.csv"
+export LABELS_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+python scripts/benchmark/run_common_cohort_retrieval_benchmark_dino.py \
+  --study-tag "$STUDY_TAG" \
+  --labels-csv "$LABELS_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --folds 1,2,3,4,5 \
+  --external-methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP \
+  --include-global \
+  --label-cols Clinical_Stage,Survival,Treatment_Group \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference-method B3iTS_HVox_DINO_hotspot \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --seed 6 \
+  --out-dir "results/${STUDY_TAG}/benchmark_common_b1b2b3_external_hvox_dino"
+```
+
+## Summary tables
+```bash
+export BENCH_ROOT="results/$STUDY_TAG/benchmark_common_b1b2b3_external_hvox_dino"
+python scripts/visualisation/summarise_fold_metrics_mean_std.py --input-csv "$BENCH_ROOT/benchmark/fold_metrics_summary.csv" --out-dir "$BENCH_ROOT/summary_tables/fold_metrics" --primary-metric "mAP" --primary-k 3
+python scripts/visualisation/summarise_fold_metrics_mean_std.py --input-csv "$BENCH_ROOT/benchmark/subgroup_metrics_summary.csv" --out-dir "$BENCH_ROOT/summary_tables/subgroup_metrics" --primary-metric "mAP" --primary-k 5
+```
+
+## DINO token hotspot visualisation
+```bash
+export DINO_FEATURE_MANIFEST="/mnt/d/vb_b4_cache/${STUDY_TAG}/dinov2_pet_feature_cache/feature_manifest.csv"
+export VOL_MANIFEST="data/${STUDY_TAG}/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/${STUDY_TAG}/visualisations/B3iTS_HVox_DINO_token_hotspots"
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_hvox_dinov2_token_hotspots.py \
+    --feature-manifest-csv "$DINO_FEATURE_MANIFEST" \
+    --volume-manifest-csv "$VOL_MANIFEST" \
+    --cv-manifest-csv "$CV_MANIFEST" \
+    --checkpoint-pt "results/${STUDY_TAG}/internal_cv_b3i_ts_hvox_dinov2/fold_${FOLD}/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out-dir "$VIS_OUT/fold_${FOLD}" \
+    --tumour-label 1 \
+    --mask-axis-order zyx \
+    --max-patients 30 \
+    --max-slices 8 \
+    --device cpu
+done
+```
+
+## Phenotype-survival comparison
+```bash
+export CLINICAL_CSV="data/fair_pre_b4/${STUDY_TAG}/clinical_labels_common.csv"
+python scripts/analysis/compare_aggression_proportion_survival_dino.py \
+  --study-tag "$STUDY_TAG" \
+  --clinical-csv "$CLINICAL_CSV" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --survival-col auto \
+  --explicit-hotspot-csv auto \
+  --hvox-hotspot-csv auto \
+  --aggressive-pattern "aggress" \
+  --out-dir "results/${STUDY_TAG}/phenotype_survival_aggression_comparison_dino"
+```

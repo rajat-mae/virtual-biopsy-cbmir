@@ -1,0 +1,3 @@
+patient_id,tumour_mask_path,normal_mask_path,pet_volume_path
+SOG001,data/masks/tumour/SOG001_tumour.npy,data/masks/normal_oesophagus/SOG001_normal.npy,data/pet_suvbw/SOG001_pet.npy
+SOG002,data/masks/tumour/SOG002_tumour.npy,data/masks/normal_oesophagus/SOG002_normal.npy,data/pet_suvbw/SOG002_pet.npy

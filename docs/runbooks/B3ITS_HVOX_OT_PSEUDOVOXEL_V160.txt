@@ -1,0 +1,122 @@
+# B3iTS-HVox v1.6.0: OT pseudo voxel-level histology supervision
+
+This patch adds weak voxel-level histology supervision using:
+
+H&E patch labels + PET feature-grid prototypes + optimal transport matching
+-> pseudo voxel-level PET phenotype targets.
+
+It does not require PET-H&E spatial registration. PET feature-grid locations are softly matched to labelled H&E patches in a shared projected feature space using entropic OT. H&E patch labels are transported back to PET feature-grid locations and used as auxiliary supervision for the PET prototype map.
+
+## Install
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3its_hvox_ot_pseudovoxel_v160.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_ts_hvox_ot_pseudovoxel.py
+python -m py_compile scripts/implicit_b3/run_b3i_ts_hvox_pipeline.py
+python -m py_compile scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py
+
+## Smoke test
+
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+python scripts/implicit_b3/run_b3i_ts_hvox_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1 \
+  --teacher-epochs 3 \
+  --student-epochs 3 \
+  --fixed-shape 32,32,32 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --max-hne-patches 128 \
+  --max-pet-locations-ot 512 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+## Practical run
+
+python scripts/implicit_b3/run_b3i_ts_hvox_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 25 \
+  --student-epochs 35 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --max-hne-patches 256 \
+  --max-pet-locations-ot 1024 \
+  --ot-epsilon 0.07 \
+  --ot-iters 40 \
+  --teacher-ot-weight 0.75 \
+  --student-ot-weight 1.0 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --repeat-seeds 1 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+
+## Outputs
+
+results/$STUDY_TAG/internal_cv_b3i_ts_hvox/fold_*/
+  hne_json_patch_label_audit.csv
+  data_audit_ot_pseudovoxel.csv
+  model_selection_ot_pseudovoxel.csv
+  checkpoints/best_student_model.pt
+  embeddings/B3iTS_HVox_hotspot.npz
+  embeddings/B3iTS_HVox_global.npz
+  hotspots/b3its_hvox_hotspot_assignments.csv
+
+## Benchmark paths
+
+--method 'B3iTS_HVox_hotspot=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hvox/fold_{fold}/embeddings/B3iTS_HVox_hotspot.npz' \
+--method 'B3iTS_HVox_global=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hvox/fold_{fold}/embeddings/B3iTS_HVox_global.npz'
+
+## Visualisation
+
+export VOL_MANIFEST="data/$STUDY_TAG/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/$STUDY_TAG/visualisations/B3iTS_HVox_painted_hotspots_vs_pet"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py \
+    --volume_manifest_csv "$VOL_MANIFEST" \
+    --cv_manifest_csv "$CV_MANIFEST" \
+    --checkpoint_pt "results/$STUDY_TAG/internal_cv_b3i_ts_hvox/fold_$FOLD/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out_dir "$VIS_OUT/fold_$FOLD" \
+    --tumour_label 1 \
+    --mask_axis_order zyx \
+    --max_voxels 20000 \
+    --sampling_mode top_pet \
+    --save_npz
+done
+
+## Interpretation
+
+This is pseudo voxel-level supervision, not ground-truth voxel histology.
+Use wording such as:
+
+"Voxel-level pseudo-targets were estimated by optimal-transport matching between PET feature-grid locations and labelled H&E patches, and were used as auxiliary supervision for PET prototype maps."

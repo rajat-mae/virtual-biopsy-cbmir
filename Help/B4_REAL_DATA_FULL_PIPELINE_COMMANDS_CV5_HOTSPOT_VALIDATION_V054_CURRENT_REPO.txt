@@ -1,0 +1,733 @@
+================================================================================
+VB_B4 v0.5.4 SHORT-PATH REPOSITORY
+CURRENT REAL-DATA RUNBOOK: B4a/B4b TRAINING, COMPARISON AND HOTSPOT VALIDATION
+================================================================================
+
+CURRENT REPOSITORY LOCATION
+---------------------------
+This runbook is written for the current short-path repository already running in WSL:
+
+  Repository root:  ~/projects/vb_b4
+  Conda environment: vb_b4
+  Shell prompt:      (vb_b4) rajat@CAI-GURU:~/projects/vb_b4$
+
+Use ONE Conda environment only. Do not create or activate a nested .venv.
+
+CURRENT COMPLETED ANALYSIS
+--------------------------
+Your current five-fold B1/B2/B3 experiment has already produced valid comparative
+outputs on the current 94-patient evaluation cohort:
+
+  results/cv/fold_<fold>/embeddings/B1_hotspot.npz
+  results/cv/fold_<fold>/embeddings/B2_hotspot.npz
+  results/cv/fold_<fold>/embeddings/B3_hotspot.npz
+  results/cv5_benchmark_B1_B2_B3/cv_metrics_summary.csv
+  results/cv5_benchmark_B1_B2_B3/cv_pairwise_significance.csv
+
+B3 is currently the preferred aligned PET--H&E supervision strategy. B1 and B2
+remain ablations. Do not rerun or overwrite this locked B1/B2/B3 result unless
+you deliberately start a new analysis version.
+
+NEXT OBJECTIVE
+--------------
+Train and evaluate:
+
+  B4a: CONCH-anchored PET adapter.
+       Quantitative PET tiles are rendered as orthogonal pseudo-RGB images,
+       embedded by frozen CONCH, then a train-fold-only PET adapter/attention
+       module is aligned to pooled H&E-CONCH patient anchors.
+
+  B4b: Compact PET-only student distilled from the matching fold B4a model.
+       It consumes the original 512-dimensional PET tile embeddings used by
+       B1--B3.
+
+SCIENTIFIC BOUNDARIES
+---------------------
+1. B4a/B4b use pooled H&E-CONCH patient anchors. They do NOT currently use the
+   RNA-pathway weak subtype labels in the B4 training loss.
+2. B4a tests CONCH-anchored histopathology-informed PET representation learning.
+   CONCH is a pathology foundation model and B4 is a PET domain-transfer experiment.
+3. Neither B3 nor B4 establishes spatial PET-to-H&E correspondence.
+4. The localisation study supports tumour-versus-normal PET attention enrichment,
+   not biopsy-target validation.
+
+FAIR-COMPARISON RULE: TWO SEPARATE TRACKS
+------------------------------------------
+Track A: RETRIEVAL COMPARISON
+  - Purpose: compare B3, B4a and B4b fairly.
+  - PET tile scope: EXACTLY the same Module-1 PET coordinates used for the
+    completed B3 retrieval experiment.
+  - Output: clinical-label retrieval comparison on the existing CV manifest.
+
+Track B: HOTSPOT VALIDATION / LOCALISATION
+  - Purpose: evaluate deletion faithfulness, tumour-versus-normal oesophagus
+    localisation and independent H&E phenotype concordance.
+  - PET tile scope: a BROAD oesophageal candidate field containing tumour and
+    patient-matched normal oesophagus tiles.
+  - The B3/B4b compact students are applied to broad PET embeddings.
+  - The already trained Track-A B4a adapter is applied to broad PET-CONCH tiles.
+  - Do NOT mix Track-B broad-ROI retrieval numbers into the Track-A B3-versus-B4
+    comparison unless all compared methods are rerun under that same scope.
+
+================================================================================
+SECTION 0. ENTER THE CURRENT REPOSITORY AND VERIFY THE ENVIRONMENT
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+echo "Repository: $(pwd)"
+echo "Python:     $(which python)"
+echo "Conda:      ${CONDA_PREFIX:-<unset>}"
+echo "Venv:       ${VIRTUAL_ENV:-<unset>}"
+
+# The output must show CONDA_PREFIX ending in /envs/vb_b4 and VIRTUAL_ENV=<unset>.
+python scripts/diagnose_runtime_environment.py
+
+python - <<'PY'
+import sys, numpy, pandas, torch, torchvision, nibabel, SimpleITK
+print('[OK] Python:', sys.executable)
+print('[OK] NumPy:', numpy.__version__)
+print('[OK] pandas:', pandas.__version__)
+print('[OK] PyTorch:', torch.__version__)
+print('[OK] CUDA available:', torch.cuda.is_available())
+PY
+
+# Set DEVICE=cpu for initial B4 smoke tests.
+# Change to cuda only after testing memory availability.
+export DEVICE=cpu
+# export DEVICE=cuda
+
+================================================================================
+SECTION 1. PRESERVE THE COMPLETED B1/B2/B3 ANALYSIS BEFORE B4
+================================================================================
+
+mkdir -p run_archive/current_b1_b2_b3_locked
+
+cp -r data/splits/cv5_seed0 run_archive/current_b1_b2_b3_locked/ 2>/dev/null || true
+cp -r configs/cv run_archive/current_b1_b2_b3_locked/ 2>/dev/null || true
+cp -r results/cv5_benchmark_B1_B2_B3 run_archive/current_b1_b2_b3_locked/ 2>/dev/null || true
+
+# Retain method embeddings and B3 alignment audits without copying raw images.
+mkdir -p run_archive/current_b1_b2_b3_locked/embeddings
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "run_archive/current_b1_b2_b3_locked/embeddings/fold_${FOLD}"
+  cp results/cv/fold_${FOLD}/embeddings/B1_*.npz \
+     results/cv/fold_${FOLD}/embeddings/B2_*.npz \
+     results/cv/fold_${FOLD}/embeddings/B3_*.npz \
+     "run_archive/current_b1_b2_b3_locked/embeddings/fold_${FOLD}/" 2>/dev/null || true
+  cp results/cv/fold_${FOLD}/B3/alignment_metadata.json \
+     results/cv/fold_${FOLD}/B3/alignment_training_patients.csv \
+     results/cv/fold_${FOLD}/B3/teacher_tile_pseudo_label_coverage.csv \
+     "run_archive/current_b1_b2_b3_locked/embeddings/fold_${FOLD}/" 2>/dev/null || true
+done
+
+tar -czf run_archive/current_b1_b2_b3_locked_metadata.tar.gz \
+  -C run_archive current_b1_b2_b3_locked
+sha256sum run_archive/current_b1_b2_b3_locked_metadata.tar.gz
+
+# Confirm current B3 files are present.
+for FOLD in 1 2 3 4 5; do
+  test -f "results/cv/fold_${FOLD}/embeddings/B3_hotspot.npz" || exit 1
+  test -f "results/cv/fold_${FOLD}/B3/student_pet_only.pt" || exit 1
+done
+echo "[OK] Completed B3 assets retained."
+
+================================================================================
+SECTION 2. IDENTIFY THE EXACT B3 RETRIEVAL TILE SCOPE FOR TRACK A
+================================================================================
+
+# B4 retrieval comparison must use the same PET tile coordinate scope as B3.
+# The following exports paths from the already successful B3 fold-1 config.
+# All B3 fold configs should share these data paths.
+
+export B3_PET_JSON_DIR=$(python - <<'PY'
+import yaml
+cfg=yaml.safe_load(open('configs/cv/b3_fold_1.yaml'))
+print(cfg['paths']['pet_json_folder'])
+PY
+)
+
+export B3_MODULE1_CSV=$(python - <<'PY'
+import yaml
+cfg=yaml.safe_load(open('configs/cv/b3_fold_1.yaml'))
+print(cfg['paths']['module1_tiles_csv'])
+PY
+)
+
+echo "B3 PET JSON source: $B3_PET_JSON_DIR"
+echo "B3 tile-coordinate scope: $B3_MODULE1_CSV"
+
+test -d "$B3_PET_JSON_DIR" || { echo "[FAIL] Missing B3 PET JSON folder."; exit 1; }
+test -f "$B3_MODULE1_CSV" || { echo "[FAIL] Missing B3 Module-1 CSV."; exit 1; }
+
+python - <<'PY'
+import pandas as pd, yaml
+from pathlib import Path
+paths=[]
+for fold in range(1,6):
+    cfg=yaml.safe_load(open(f'configs/cv/b3_fold_{fold}.yaml'))
+    paths.append((cfg['paths']['pet_json_folder'], cfg['paths']['module1_tiles_csv']))
+assert len(set(paths)) == 1, f'B3 folds do not share identical input scope: {paths}'
+x=pd.read_csv(paths[0][1])
+print(f'[OK] All B3 folds share the same tile scope: {paths[0][1]}')
+print(f'[INFO] Module-1 rows: {len(x)}; patients: {x.patient_id.astype(str).nunique()}')
+PY
+
+================================================================================
+SECTION 3. REQUIRED B4 INPUTS AND FOLDER STRUCTURE
+================================================================================
+
+# B4a requires PET volumes and H&E image tiles to produce CONCH embeddings.
+# B4b also requires the original PET embedding JSONs used by B3.
+
+mkdir -p \
+  data/b4/retrieval/pet_conch_rgb \
+  data/b4/localisation/pet_conch_rgb \
+  data/tile_embeddings_json/PET_CONCH_B3_SCOPE \
+  data/tile_embeddings_json/PET_CONCH_OESOPHAGUS_ALL \
+  data/tile_embeddings_json/HNE_CONCH \
+  data/hotspot_validation \
+  configs/cv_b4_retrieval \
+  results/cv_b4_retrieval \
+  results/hotspot_validation/representations_b3_b4
+
+# REQUIRED INPUT A: Quantitative PET volume manifest.
+# PET volumes must be aligned to the tile coordinates and use a declared uptake
+# convention, preferably SUVbw. Use .npy [z,y,x] or NIfTI/native [x,y,z] with
+# the appropriate --volume_axis_order later.
+#
+# data/b4/pet_volume_manifest.csv
+# patient_id,pet_volume_path
+# PAH025,data/pet_suvbw/PAH025_pet.npy
+# PAH030,data/pet_suvbw/PAH030_pet.npy
+
+# REQUIRED INPUT B: H&E tile image manifest for CONCH embedding extraction.
+# Use the original H&E tile images that produced your pathology representation.
+# The label column is optional for B4a and is retained only for provenance.
+#
+# data/b4/hne_image_manifest.csv
+# patient_id,image_path,label
+# PAH025,data/hne_tiles/PAH025_tile_0001.png,proliferative
+# PAH025,data/hne_tiles/PAH025_tile_0002.png,suppression
+
+# REQUIRED INPUT C for Track B only:
+# Original compact PET embedding JSONs over tumour + normal oesophagus:
+#
+# data/tile_embeddings_json/PET_oesophagus_all/
+#   PAH025_tile_embeddings.json
+#   ...
+#
+# These must be generated by the SAME compact PET encoder/preprocessing used in
+# B1--B3. Track-B validation of B3/B4b cannot run without these broad compact
+# PET embeddings.
+
+# REQUIRED INPUT D for Track B only:
+# data/hotspot_validation/mask_manifest.csv
+# patient_id,tumour_mask_path,normal_mask_path,pet_volume_path
+# PAH025,data/masks/tumour/PAH025_tumour.npy,data/masks/normal_oesophagus/PAH025_normal.npy,data/pet_suvbw/PAH025_pet.npy
+
+# REQUIRED INPUT E for Track B only:
+# data/hotspot_validation/hne_validation_phenotypes.csv
+# patient_id,tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction
+# PAH025,0.61,0.22,0.14,0.03
+
+================================================================================
+SECTION 4. INSTALL CONCH AND PROVIDE AUTHORISED MODEL WEIGHTS
+================================================================================
+
+# Skip cloning if already installed in the current Conda environment.
+mkdir -p external
+
+if [ ! -d external/CONCH ]; then
+  git clone https://github.com/mahmoodlab/CONCH.git external/CONCH
+fi
+
+python -m pip install -e external/CONCH
+
+# Set ONE authorised checkpoint source. Local checkpoint example:
+export CONCH_CKPT="/PATH/TO/AUTHORISED/CONCH/pytorch_model.bin"
+test -f "$CONCH_CKPT" && echo "[OK] Local CONCH checkpoint found" || \
+  echo "[ACTION] Set CONCH_CKPT to your authorised CONCH checkpoint path."
+
+# Alternatively, scripts/b4/extract_conch_embeddings.py supports:
+#   --hf_model hf_hub:MahmoodLab/conch
+# with an authorised token stored in environment variable HF_TOKEN.
+#
+# PET and H&E must be embedded with identical settings:
+#   --proj_contrast --normalize
+
+================================================================================
+TRACK A. FAIR B3-VERSUS-B4 RETRIEVAL COMPARISON ON THE EXISTING B3 TILE SCOPE
+================================================================================
+
+================================================================================
+SECTION 5A. RENDER PET PSEUDO-RGB TILES USING EXACT B3 COORDINATES
+================================================================================
+
+# The coordinate CSV is exactly the Module-1 input used by current B3.
+# This ensures B4 does not obtain a larger candidate field for the retrieval
+# comparison than B3.
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest data/b4/pet_volume_manifest.csv \
+  --tile_coords_csv "$B3_MODULE1_CSV" \
+  --out_dir data/b4/retrieval/pet_conch_rgb \
+  --out_manifest_csv data/b4/retrieval/pet_conch_rgb_manifest.csv \
+  --patch_size_voxels 33 \
+  --image_size 224 \
+  --suv_clip_min 0.0 \
+  --suv_clip_max 15.0 \
+  --volume_axis_order zyx
+
+# For native NIfTI arrays read in [x,y,z] order, replace the final line with:
+#   --volume_axis_order xyz
+
+cat data/b4/retrieval/pet_conch_preprocessing_parameters.json 2>/dev/null || true
+head -n 5 data/b4/retrieval/pet_conch_rgb_manifest.csv
+
+================================================================================
+SECTION 6A. EXTRACT FROZEN CONCH PET FEATURES AND H&E ANCHORS
+================================================================================
+
+# Extract PET-CONCH features for the B3-matched retrieval tile scope.
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/retrieval/pet_conch_rgb_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/PET_CONCH_B3_SCOPE \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast \
+  --normalize \
+  --batch_size 32 \
+  --device "$DEVICE"
+
+# Extract H&E-CONCH anchors once using the same CONCH model/mode.
+# This is required even if the older B3 H&E JSONs already exist, unless you
+# have documented that those JSONs are exactly projected+normalised outputs of
+# the same authorised CONCH checkpoint.
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/hne_image_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/HNE_CONCH \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast \
+  --normalize \
+  --batch_size 32 \
+  --device "$DEVICE"
+
+python - <<'PY'
+import json
+from pathlib import Path
+pet=json.loads((Path('data/tile_embeddings_json/PET_CONCH_B3_SCOPE')/'conch_embedding_extraction_metadata.json').read_text())
+hne=json.loads((Path('data/tile_embeddings_json/HNE_CONCH')/'conch_embedding_extraction_metadata.json').read_text())
+for key in ['proj_contrast','normalize']:
+    assert pet.get(key) == hne.get(key), f'PET and H&E CONCH modes disagree for {key}'
+print('[OK] PET/H&E CONCH extraction modes match.')
+PY
+
+================================================================================
+SECTION 7A. PREPARE TRACK-A B4 CONFIGURATIONS WITHOUT OVERWRITING B3 OUTPUTS
+================================================================================
+
+# Create Track-A-specific base configurations. Results are written under
+# results/cv_b4_retrieval rather than results/cv.
+
+cp configs/b4/distillation_b4a_conch_anchor.yaml \
+   configs/b4/distillation_b4a_retrieval_b3scope.yaml
+cp configs/b4/distillation_b4b_conch_distilled.yaml \
+   configs/b4/distillation_b4b_retrieval_b3scope.yaml
+
+python - <<'PY'
+from pathlib import Path
+import yaml
+
+b3=yaml.safe_load(Path('configs/cv/b3_fold_1.yaml').read_text())
+b3_pet=b3['paths']['pet_json_folder']
+
+a=Path('configs/b4/distillation_b4a_retrieval_b3scope.yaml')
+cfg=yaml.safe_load(a.read_text())
+cfg['experiment_name']='b4a_conch_anchor_retrieval_b3scope'
+cfg['paths']['pet_conch_json_folder']='data/tile_embeddings_json/PET_CONCH_B3_SCOPE'
+cfg['paths']['hne_conch_json_folder']='data/tile_embeddings_json/HNE_CONCH'
+cfg['training']['device']='cpu'
+cfg['training']['epochs']=1   # smoke test first; set final value later
+a.write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+b=Path('configs/b4/distillation_b4b_retrieval_b3scope.yaml')
+cfg=yaml.safe_load(b.read_text())
+cfg['experiment_name']='b4b_distilled_retrieval_b3scope'
+cfg['paths']['pet_conch_json_folder']='data/tile_embeddings_json/PET_CONCH_B3_SCOPE'
+cfg['paths']['student_pet_json_folder']=b3_pet
+cfg['training']['device']='cpu'
+cfg['training']['epochs']=1   # smoke test first; set final value later
+b.write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+print('[OK] Track-A smoke-test configs created.')
+print('[INFO] B4b compact PET input matched to B3 PET JSON source:', b3_pet)
+PY
+
+rm -rf configs/cv_b4_retrieval results/cv_b4_retrieval
+mkdir -p configs/cv_b4_retrieval results/cv_b4_retrieval
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b4a_config configs/b4/distillation_b4a_retrieval_b3scope.yaml \
+  --b4b_config configs/b4/distillation_b4b_retrieval_b3scope.yaml \
+  --out_dir configs/cv_b4_retrieval \
+  --results_root results/cv_b4_retrieval
+
+================================================================================
+SECTION 8A. ONE-FOLD B4a/B4b SMOKE TEST
+================================================================================
+
+python scripts/b4/train_b4a_conch_anchor.py \
+  --config configs/cv_b4_retrieval/b4a_fold_1.yaml
+
+python scripts/b4/train_b4b_distilled_student.py \
+  --config configs/cv_b4_retrieval/b4b_fold_1.yaml
+
+ls -lh results/cv_b4_retrieval/fold_1/B4a/
+ls -lh results/cv_b4_retrieval/fold_1/B4b/
+
+# Expected:
+# results/cv_b4_retrieval/fold_1/B4a/b4a_pet_conch_adapter.pt
+# results/cv_b4_retrieval/fold_1/B4a/embeddings/B4a_hotspot.npz
+# results/cv_b4_retrieval/fold_1/B4a/embeddings/B4a_global.npz
+# results/cv_b4_retrieval/fold_1/B4b/student_pet_only.pt
+# results/cv_b4_retrieval/fold_1/B4b/embeddings/B4b_hotspot.npz
+# results/cv_b4_retrieval/fold_1/B4b/embeddings/B4b_global.npz
+
+================================================================================
+SECTION 9A. FINAL FIVE-FOLD B4a/B4b TRAINING
+================================================================================
+
+# Set final epochs BEFORE generating final B4 fold configs.
+# The default repository values are B4a=250, B4b=1000.
+# Keep these values fixed before evaluating held-out outcomes.
+
+export B4A_EPOCHS=250
+export B4B_EPOCHS=1000
+export DEVICE=cpu
+# export DEVICE=cuda   # only after memory testing
+
+python - <<'PY'
+from pathlib import Path
+import os, yaml
+a=Path('configs/b4/distillation_b4a_retrieval_b3scope.yaml')
+b=Path('configs/b4/distillation_b4b_retrieval_b3scope.yaml')
+ca=yaml.safe_load(a.read_text()); cb=yaml.safe_load(b.read_text())
+ca['training']['epochs']=int(os.environ['B4A_EPOCHS'])
+cb['training']['epochs']=int(os.environ['B4B_EPOCHS'])
+ca['training']['device']=os.environ.get('DEVICE','cpu')
+cb['training']['device']=os.environ.get('DEVICE','cpu')
+a.write_text(yaml.safe_dump(ca, sort_keys=False))
+b.write_text(yaml.safe_dump(cb, sort_keys=False))
+print('[OK] Final Track-A B4 epoch/device settings saved.')
+PY
+
+rm -rf configs/cv_b4_retrieval results/cv_b4_retrieval
+mkdir -p configs/cv_b4_retrieval results/cv_b4_retrieval
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b4a_config configs/b4/distillation_b4a_retrieval_b3scope.yaml \
+  --b4b_config configs/b4/distillation_b4b_retrieval_b3scope.yaml \
+  --out_dir configs/cv_b4_retrieval \
+  --results_root results/cv_b4_retrieval
+
+for FOLD in 1 2 3 4 5; do
+  echo "[RUN] B4a retrieval-scope fold ${FOLD}"
+  python scripts/b4/train_b4a_conch_anchor.py \
+    --config "configs/cv_b4_retrieval/b4a_fold_${FOLD}.yaml"
+
+  echo "[RUN] B4b retrieval-scope fold ${FOLD}"
+  python scripts/b4/train_b4b_distilled_student.py \
+    --config "configs/cv_b4_retrieval/b4b_fold_${FOLD}.yaml"
+done
+
+================================================================================
+SECTION 10A. TRAIN-ONLY AND COVERAGE AUDITS FOR B4a/B4b
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+cv=pd.read_csv('data/splits/cv5_seed0/cv_manifest_long.csv')
+rows=[]
+
+for fold in range(1,6):
+    train=set(cv.loc[(cv.fold==fold)&(cv.split=='train'),'patient_id'].astype(str))
+    val=set(cv.loc[(cv.fold==fold)&(cv.split=='val'),'patient_id'].astype(str))
+    test=set(cv.loc[(cv.fold==fold)&(cv.split=='test'),'patient_id'].astype(str))
+    for method, fname in [('B4a','b4a_training_patients.csv'),('B4b','b4b_training_patients.csv')]:
+        p=Path(f'results/cv_b4_retrieval/fold_{fold}/{method}/{fname}')
+        fitted=set(pd.read_csv(p)['patient_id'].astype(str))
+        assert not (fitted & val), f'{method} fold {fold}: validation leakage'
+        assert not (fitted & test), f'{method} fold {fold}: test leakage'
+        assert not (fitted-train), f'{method} fold {fold}: fitted IDs outside training split'
+        embed_path=Path(f'results/cv_b4_retrieval/fold_{fold}/{method}/embeddings/{method}_hotspot.npz')
+        z=np.load(embed_path, allow_pickle=True)
+        observed=set(str(x) for x in z['pids'].tolist())
+        missing_train=train-observed; missing_test=test-observed
+        assert not missing_train and not missing_test, f'{method} fold {fold}: incomplete embedding coverage'
+        rows.append({'fold':fold,'method':method,'n_fit':len(fitted),
+                     'n_embeddings':len(observed),'n_train_required':len(train),
+                     'n_test_required':len(test),'val_leakage':0,'test_leakage':0})
+audit=pd.DataFrame(rows)
+audit.to_csv('results/cv_b4_retrieval/B4_train_only_and_coverage_audit.csv', index=False)
+print(audit.to_string(index=False))
+print('[OK] B4a/B4b train-only and coverage audit passed.')
+PY
+
+================================================================================
+SECTION 11A. COMPARE B4a/B4b WITH LOCKED B1/B2/B3 RETRIEVAL RESULTS
+================================================================================
+
+# B3 remains the predeclared reference method. Do not change it post hoc solely
+# because B4 results appear better.
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+  --method 'B4a_hotspot=results/cv_b4_retrieval/fold_{fold}/B4a/embeddings/B4a_hotspot.npz' \
+  --method 'B4a_global=results/cv_b4_retrieval/fold_{fold}/B4a/embeddings/B4a_global.npz' \
+  --method 'B4b_hotspot=results/cv_b4_retrieval/fold_{fold}/B4b/embeddings/B4b_hotspot.npz' \
+  --method 'B4b_global=results/cv_b4_retrieval/fold_{fold}/B4b/embeddings/B4b_global.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --fitted_methods B3_hotspot,B3_global,B4a_hotspot,B4a_global,B4b_hotspot,B4b_global,B2_hotspot,B1_hotspot \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir results/cv5_benchmark_B3_B4_same_scope
+
+# Review:
+ls -lh results/cv5_benchmark_B3_B4_same_scope/
+head -n 10 results/cv5_benchmark_B3_B4_same_scope/cv_metrics_summary.csv
+head -n 10 results/cv5_benchmark_B3_B4_same_scope/cv_pairwise_significance.csv
+
+================================================================================
+TRACK B. BROAD-OESOPHAGEAL HOTSPOT VALIDATION USING ALREADY TRAINED MODELS
+================================================================================
+
+================================================================================
+SECTION 12B. PREPARE BROAD COMPACT PET EMBEDDINGS AND COORDINATES
+================================================================================
+
+# STOP CHECK:
+# To validate B3 and B4b tumour-versus-normal localisation, this folder must
+# exist and must contain original compact PET embeddings over both tumour and
+# normal oesophagus:
+#
+#   data/tile_embeddings_json/PET_oesophagus_all
+#
+# These are NOT PET-CONCH images. They must be generated with the same compact
+# PET encoder used for the B1--B3 inputs. Do not copy lesion-only PET JSONs and
+# interpret them as broad-ROI validation data.
+
+test -d data/tile_embeddings_json/PET_oesophagus_all || {
+  echo "[STOP] Generate broad tumour+normal compact PET JSONs before B3/B4b validation."
+  exit 1
+}
+
+mkdir -p data/hotspot_validation
+
+python - <<'PY'
+from pathlib import Path
+import json, pandas as pd
+pet_dir=Path('data/tile_embeddings_json/PET_oesophagus_all')
+rows=[]
+for fp in sorted(pet_dir.glob('*.json')):
+    pid=fp.stem
+    for suffix in ['_tile_embeddings_pet','_tile_embeddings(pet)','_tile_embeddings']:
+        if pid.endswith(suffix): pid=pid[:-len(suffix)]
+    items=json.loads(fp.read_text(encoding='utf-8'))
+    for rec in items:
+        if 'coord' in rec and len(rec['coord'])==3:
+            z,y,x=[int(v) for v in rec['coord']]
+            rows.append({'patient_id':pid,'z':z,'y':y,'x':x,'score':1.0})
+df=pd.DataFrame(rows).drop_duplicates(['patient_id','z','y','x'])
+assert not df.empty, 'No broad PET coordinates found.'
+df.to_csv('data/hotspot_validation/module1_tiles_oesophagus_all.csv', index=False)
+print(f'[OK] Broad ROI coordinates: {len(df)} tiles across {df.patient_id.nunique()} patients.')
+PY
+
+================================================================================
+SECTION 13B. CREATE BROAD PET-CONCH FEATURES FOR B4a APPLICATION
+================================================================================
+
+# B4a is NOT retrained on the broad validation ROI. The fold-specific adapter
+# trained in Track A is applied to broad PET-CONCH candidate tiles, analogous to
+# applying the trained B3/B4b students to broad compact PET candidate tiles.
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest data/b4/pet_volume_manifest.csv \
+  --tile_coords_csv data/hotspot_validation/module1_tiles_oesophagus_all.csv \
+  --out_dir data/b4/localisation/pet_conch_rgb \
+  --out_manifest_csv data/b4/localisation/pet_conch_rgb_manifest.csv \
+  --patch_size_voxels 33 \
+  --image_size 224 \
+  --suv_clip_min 0.0 \
+  --suv_clip_max 15.0 \
+  --volume_axis_order zyx
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/localisation/pet_conch_rgb_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/PET_CONCH_OESOPHAGUS_ALL \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast \
+  --normalize \
+  --batch_size 32 \
+  --device "$DEVICE"
+
+================================================================================
+SECTION 14B. MAP BROAD PET TILES TO TUMOUR AND CLEAN-NORMAL REGIONS
+================================================================================
+
+# Required files:
+#   data/hotspot_validation/mask_manifest.csv
+#   data/hotspot_validation/hne_validation_phenotypes.csv
+#
+# Use --mask_axis_order zyx for .npy arrays already arranged in [z,y,x].
+# Use --mask_axis_order xyz for native NIfTI arrays read in [x,y,z].
+
+export MASK_AXIS_ORDER=zyx
+
+python scripts/validation/prepare_hotspot_roi_manifest.py \
+  --mask_manifest_csv data/hotspot_validation/mask_manifest.csv \
+  --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+  --out_csv data/hotspot_validation/tile_region_assignments.csv \
+  --tile_size 5,5,5 \
+  --coord_mode center \
+  --min_overlap 0.50 \
+  --boundary_dilation_voxels 2 \
+  --mask_axis_order "$MASK_AXIS_ORDER"
+
+python - <<'PY'
+import pandas as pd
+x=pd.read_csv('data/hotspot_validation/tile_region_assignments.csv')
+counts=x.pivot_table(index='patient_id', columns='region', values='z', aggfunc='count', fill_value=0)
+for c in ['tumour','normal_clean']:
+    if c not in counts.columns: counts[c]=0
+eligible=counts[(counts.tumour>=2)&(counts.normal_clean>=2)]
+print(x.region.value_counts())
+print(f'[INFO] Patients with >=2 tumour and >=2 clean-normal tiles: {len(eligible)}/{len(counts)}')
+PY
+
+================================================================================
+SECTION 15B. EXPORT BROAD-ROI ATTENTION AND COUNTERFACTUAL REPRESENTATIONS
+================================================================================
+
+mkdir -p results/hotspot_validation/representations_b3_b4
+
+# B3 and B4b: compact PET-student export on broad compact PET embeddings.
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B3=configs/cv/b3_fold_{fold}.yaml::results/cv/fold_{fold}/B3/student_pet_only.pt' \
+  --model 'B4b=configs/cv_b4_retrieval/b4b_fold_{fold}.yaml::results/cv_b4_retrieval/fold_{fold}/B4b/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 \
+  --input_scope all \
+  --candidate_scope all \
+  --device "$DEVICE" \
+  --seed 0 \
+  --out_dir results/hotspot_validation/representations_b3_b4
+
+# B4a: CONCH-adapter export on broad PET-CONCH embeddings.
+python scripts/b4/export_b4a_hotspot_validation_cv.py \
+  --checkpoint_template 'results/cv_b4_retrieval/fold_{fold}/B4a/b4a_pet_conch_adapter.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_conch_json_folder data/tile_embeddings_json/PET_CONCH_OESOPHAGUS_ALL \
+  --out_dir results/hotspot_validation/representations_b3_b4 \
+  --method_name B4a \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 \
+  --device "$DEVICE" \
+  --seed 0
+
+================================================================================
+SECTION 16B. RUN THE THREE HOTSPOT VALIDATIONS FOR B3, B4a AND B4b
+================================================================================
+
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B3,B4a,B4b \
+  --representations_dir results/hotspot_validation/representations_b3_b4 \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 \
+  --reference_method B3 \
+  --min_region_tiles 2 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir results/hotspot_validation/evaluation_b3_b4
+
+# Outputs:
+# results/hotspot_validation/evaluation_b3_b4/faithfulness/
+# results/hotspot_validation/evaluation_b3_b4/localisation/
+# results/hotspot_validation/evaluation_b3_b4/hne_concordance/
+
+================================================================================
+SECTION 17B. INTERPRETATION AND REPORTING RULES
+================================================================================
+
+# Track A supports:
+#   - Whether B4a or B4b improves clinical-label retrieval over locked B3 on the
+#     same PET tile scope.
+#   - B4a-versus-B4b comparison of the effect of compact distillation.
+#
+# Track B supports:
+#   - Retrieval faithfulness: top-attention deletion versus random/low-attention.
+#   - Anatomical plausibility: attention in tumour versus clean normal oesophagus.
+#   - Non-spatial H&E phenotype concordance at patient level.
+#
+# Track B does NOT support:
+#   - spatial PET-to-H&E tile correspondence;
+#   - microscopically validated biopsy target selection;
+#   - RNA-pathway-conditioned PET phenotype transfer for B4.
+
+================================================================================
+SECTION 18. VISUALISATION
+================================================================================
+
+# Use the companion updated visualisation runbook:
+#   B4_PET_ONLY_HOTSPOT_VISUALISATION_COMMANDS_CV5_V054_CURRENT_REPO.txt
+#
+# It generates B3/B4a/B4b held-out-patient figures using the Track-B broad ROI.
+
+================================================================================
+SECTION 19. ARCHIVE THE NEW B4 ANALYSIS WITHOUT PRIVATE RAW IMAGE DATA
+================================================================================
+
+mkdir -p run_archive/current_b4_analysis
+
+cp -r configs/cv_b4_retrieval run_archive/current_b4_analysis/ 2>/dev/null || true
+cp -r results/cv_b4_retrieval/B4_train_only_and_coverage_audit.csv \
+      run_archive/current_b4_analysis/ 2>/dev/null || true
+cp -r results/cv5_benchmark_B3_B4_same_scope \
+      run_archive/current_b4_analysis/ 2>/dev/null || true
+cp -r results/hotspot_validation/evaluation_b3_b4 \
+      run_archive/current_b4_analysis/ 2>/dev/null || true
+
+tar -czf run_archive/current_b4_analysis_metadata.tar.gz \
+  -C run_archive current_b4_analysis
+sha256sum run_archive/current_b4_analysis_metadata.tar.gz
+
+================================================================================
+END OF CURRENT B4a/B4b AND HOTSPOT VALIDATION RUNBOOK
+================================================================================

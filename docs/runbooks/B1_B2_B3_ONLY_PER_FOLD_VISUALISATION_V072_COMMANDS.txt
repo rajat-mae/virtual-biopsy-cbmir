@@ -1,0 +1,198 @@
+================================================================================
+B1/B2/B3-ONLY PIPELINE AND PER-FOLD PERFORMANCE VISUALISATION V0.7.2
+Decision: Drop the experimental B4 branch completely from the active study
+Repository: ~/projects/vb_b4
+================================================================================
+
+SCIENTIFIC DECISION
+-------------------
+Do not proceed with PET pseudo-RGB -> CONCH B4 experiments.
+
+The active proposed-model family is restricted to:
+    B1_global, B1_hotspot
+    B2_global, B2_hotspot
+    B3_global, B3_hotspot
+
+Retain the PET-adapted external baseline results already generated because they
+address the reviewers' request for literature/comparator evaluation. They
+should be reported separately from the B1/B2/B3 ablation/stability analysis.
+
+================================================================================
+1. INSTALL THE CLEAN B1/B2/B3-ONLY OVERLAY PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_b1_b2_b3_only_per_fold_visualisation_patch_v072.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  scripts/maintenance/drop_b4_experimental_branch.py
+
+python -m py_compile \
+  scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  scripts/maintenance/drop_b4_experimental_branch.py \
+  scripts/run_pre_b4_main.py \
+  scripts/visualisation/plot_saved_pre_b4_results.py
+
+================================================================================
+2. ARCHIVE AND REMOVE B4 CODE/CONFIGURATION FROM THE ACTIVE REPOSITORY
+================================================================================
+
+# First inspect exactly what will be removed:
+python scripts/maintenance/drop_b4_experimental_branch.py \
+  --repo_root "$HOME/projects/vb_b4"
+
+# Archive B4 code/configuration/docs and remove them from the active branch.
+# B4-generated data/results, if any, are preserved unless explicitly requested.
+export B4_ARCHIVE_DIR="$HOME/projects/vb_b4/archive/dropped_b4_experimental_branch_$(date +%Y%m%d_%H%M%S)"
+
+python scripts/maintenance/drop_b4_experimental_branch.py \
+  --repo_root "$HOME/projects/vb_b4" \
+  --archive_dir "$B4_ARCHIVE_DIR" \
+  --apply
+
+echo "[INFO] Archived B4 branch files at: $B4_ARCHIVE_DIR"
+
+# Optional only after confirming that no exploratory B4 data/results are needed:
+# python scripts/maintenance/drop_b4_experimental_branch.py \
+#   --repo_root "$HOME/projects/vb_b4" \
+#   --archive_dir "$B4_ARCHIVE_DIR/generated_outputs" \
+#   --remove_generated_b4_outputs \
+#   --apply
+
+================================================================================
+3. VISUALISE PER-FOLD PERFORMANCE FOR THE COMPLETED CURRENT CV3 STUDY
+================================================================================
+
+# Your already completed study:
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export FOLD_FIGURE_DIR="results/$STUDY_TAG/figures/b1_b2_b3_per_fold"
+
+test -f "$BENCHMARK_DIR/fold_metrics_summary.csv" \
+  && echo "[OK] Fold summary exists: $BENCHMARK_DIR/fold_metrics_summary.csv" \
+  || { echo "[FAIL] Missing fold summary table."; exit 1; }
+
+python scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$FOLD_FIGURE_DIR" \
+  --methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+find "$FOLD_FIGURE_DIR" -type f \( -name "*.png" -o -name "*.pdf" \) | sort
+
+echo ""
+echo "[INFO] Per-fold stability summary:"
+column -s, -t < "$FOLD_FIGURE_DIR/b1_b2_b3_between_fold_stability_summary.csv" | less -S
+
+echo ""
+echo "[INFO] Fold-specific rankings:"
+column -s, -t < "$FOLD_FIGURE_DIR/b1_b2_b3_per_fold_rankings.csv" | less -S
+
+echo ""
+echo "[INFO] B3 hotspot fold-specific deltas:"
+column -s, -t < "$FOLD_FIGURE_DIR/b1_b2_b3_per_fold_deltas_against_reference.csv" | less -S
+
+================================================================================
+4. FIGURES GENERATED FOR EACH LABEL/METRIC
+================================================================================
+
+For each selected label/metric combination:
+    Clinical_Stage: mAP@5, nDCG@5, mMV@5
+    Survival:       mAP@5, nDCG@5, mMV@5
+
+the script generates:
+
+    01_fold_trends/
+        per_fold_trend_<label>_<metric>.png/.pdf
+        Lines show mean performance in each outer fold.
+        Vertical bars show fold-specific query-bootstrap 95% CI when saved.
+
+    02_fold_heatmaps/
+        per_fold_heatmap_<label>_<metric>.png/.pdf
+        Annotated fold-by-method performance matrix.
+
+    03_fold_stability/
+        fold_stability_<label>_<metric>.png/.pdf
+        Boxplots with individual outer-fold mean points.
+        This is descriptive only.
+
+    04_fold_deltas/
+        per_fold_delta_B3_hotspot_<label>_<metric>.png/.pdf
+        Fold-wise B3 hotspot minus each B1/B2/B3 comparator.
+
+The output folder also stores:
+    b1_b2_b3_fold_metrics_used.csv
+    b1_b2_b3_per_fold_rankings.csv
+    b1_b2_b3_per_fold_deltas_against_reference.csv
+    b1_b2_b3_between_fold_stability_summary.csv
+    b1_b2_b3_per_fold_figure_manifest.csv
+    b1_b2_b3_per_fold_plotting_protocol.json
+
+================================================================================
+5. VISUALISE PER-FOLD PERFORMANCE AFTER THE INCREASED-COHORT RUN
+================================================================================
+
+# Run this only after the increased-cohort B1/B2/B3/external-baseline pipeline
+# has completed and produced fold_metrics_summary.csv.
+
+# Preferred five-fold analysis, if feasible:
+export STUDY_TAG="pre_b4_increased_cohort_cv5_seed0"
+
+# Or documented three-fold fallback:
+# export STUDY_TAG="pre_b4_increased_cohort_cv3_seed0"
+
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export FOLD_FIGURE_DIR="results/$STUDY_TAG/figures/b1_b2_b3_per_fold"
+
+python scripts/visualisation/plot_b1_b2_b3_per_fold_performance.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$FOLD_FIGURE_DIR" \
+  --methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+================================================================================
+6. CREATE A DOWNLOADABLE ARCHIVE OF THE PER-FOLD FIGURES
+================================================================================
+
+tar -czf "${STUDY_TAG}_B1_B2_B3_per_fold_figures.tar.gz" \
+  -C "results/$STUDY_TAG/figures" \
+  "b1_b2_b3_per_fold"
+
+sha256sum "${STUDY_TAG}_B1_B2_B3_per_fold_figures.tar.gz" \
+  > "${STUDY_TAG}_B1_B2_B3_per_fold_figures.tar.gz.sha256"
+
+echo "[OK] Figure archive created:"
+ls -lh "${STUDY_TAG}_B1_B2_B3_per_fold_figures.tar.gz" \
+       "${STUDY_TAG}_B1_B2_B3_per_fold_figures.tar.gz.sha256"
+
+================================================================================
+7. REPORTING LANGUAGE
+================================================================================
+
+Methods:
+    "Between-fold stability was visualised using fold-specific held-out
+    retrieval metric means for B1, B2 and B3 representations. Fold-level
+    confidence intervals reflect bootstrap uncertainty across held-out queries
+    within each fold. These visualisations were treated as descriptive
+    stability assessments; statistical comparisons were based on paired
+    held-out query differences pooled across mutually exclusive outer test
+    folds with multiplicity correction."
+
+Decision regarding B4:
+    "A proposed exploratory branch applying a pathology-pretrained image
+    encoder directly to PET-derived pseudo-RGB inputs was not pursued further,
+    because the severe modality and spatial-scale mismatch would preclude a
+    defensible biological interpretation."
+
+================================================================================
+END OF B1/B2/B3-ONLY PER-FOLD VISUALISATION RUNBOOK V0.7.2
+================================================================================

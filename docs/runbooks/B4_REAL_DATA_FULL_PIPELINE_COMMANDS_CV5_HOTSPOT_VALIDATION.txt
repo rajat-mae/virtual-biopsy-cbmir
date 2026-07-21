@@ -1,0 +1,1601 @@
+================================================================================
+VIRTUAL BIOPSY CBMIR REPOSITORY
+REAL-DATA RUNBOOK: 5-FOLD COMPARISON + HOTSPOT VALIDATION
+================================================================================
+
+Repository archive used for this runbook:
+  virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4-installfix.zip
+
+PURPOSE
+-------
+This file provides the complete command sequence and input-file conventions for
+running the revised repository from scratch with your own real patient data.
+It covers:
+
+  A. Proposed method: B1, B2 and B3 PET-only student training from PET/H&E tile embeddings.
+     B3 is the preferred method: it learns a training-fold-only PET--H&E
+     alignment, freezes it, and uses aligned-space weak tile supervision.
+  B. Patient-level 5-fold cross-validation and uncertainty/subgroup reporting.
+  C. External/literature-derived CBMIR baseline comparison.
+  D. Three hotspot-validation analyses:
+       1) Retrieval faithfulness by deleting high-attention tiles.
+       2) Tumour-versus-normal oesophagus localisation.
+       3) Non-spatial H&E phenotype concordance on held-out patients.
+
+IMPORTANT SCOPE LIMITATION
+--------------------------
+The repository begins from precomputed PET and H&E TILE EMBEDDINGS for B1/B2/B3.
+It does NOT generate your initial PET tile embeddings or H&E tile embeddings
+from raw DICOM/NIfTI/whole-slide images. You must provide these JSON embedding
+files from your existing feature-extraction pipeline.
+
+B3 SCIENTIFIC ROLE
+------------------
+B1 is the multimodal-teacher/PET-student baseline without H&E-derived PET-tile
+pseudo-label loss. B2 is retained only as the raw PET--H&E cosine-matching
+ablation. B3 is the preferred cross-modal model: within each outer training
+fold it fits PET and H&E projection heads using paired training patients only,
+freezes the shared alignment, and generates H&E-informed PET-tile pseudo-labels
+in aligned space. The alignment does not imply spatial PET-to-H&E registration.
+
+The repository can directly compute PET radiomics and PET-MIP CNN baseline
+features from aligned PET volumes and lesion masks.
+
+The phrase "biologically meaningful hotspot" should be used cautiously. Without
+spatial PET-to-H&E registration or prospectively sampled biopsy coordinates,
+the H&E validation in this repo tests PATIENT-LEVEL phenotype concordance, not
+microscopic spatial correspondence.
+
+================================================================================
+SECTION 0. SET USER-SPECIFIC PATHS BEFORE STARTING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Edit these shell variables once. All later commands assume these are set.
+# ------------------------------------------------------------------------------
+
+export ZIP_FILE=/PATH/TO/virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4-installfix.zip
+export PROJECT_PARENT=$HOME/projects
+export REPO_NAME=virtual-biopsy-cbmir-review-ready-cv5-hotspot-validation-b4
+export REPO=$PROJECT_PARENT/$REPO_NAME
+
+# ------------------------------------------------------------------------------
+# Set the compute device. CPU is safest for testing. Change to cuda only after
+# the data checks and a one-fold smoke run pass on your local GPU.
+# ------------------------------------------------------------------------------
+
+export DEVICE=cpu
+# export DEVICE=cuda
+
+# ------------------------------------------------------------------------------
+# Set paths to YOUR local source inputs. These are copied or referenced later.
+# Use pseudonymised patient IDs consistently across every input file.
+# ------------------------------------------------------------------------------
+
+export MY_CLINICAL_CSV=/PATH/TO/YOUR/clinical_labels.csv
+export MY_MODULE1_CSV=/PATH/TO/YOUR/module1_tiles_common.csv
+export MY_PET_JSON_DIR=/PATH/TO/YOUR/PET_tile_embedding_JSONs
+export MY_HNE_JSON_DIR=/PATH/TO/YOUR/HNE_tile_embedding_JSONs
+export MY_PET_NIFTI_DIR=/PATH/TO/YOUR/PET_SUVbw_NIFTI_OR_NPY_VOLUMES
+export MY_LESION_MASK_DIR=/PATH/TO/YOUR/LESION_MASKS_FOR_BASELINES
+export MY_TUMOUR_MASK_DIR=/PATH/TO/YOUR/TUMOUR_MASKS_FOR_LOCALISATION
+export MY_NORMAL_MASK_DIR=/PATH/TO/YOUR/NORMAL_OESOPHAGUS_MASKS_FOR_LOCALISATION
+export MY_HNE_PHENOTYPE_CSV=/PATH/TO/YOUR/independent_hne_validation_phenotypes.csv
+
+================================================================================
+SECTION 1. EXTRACT AND INSTALL THE REPOSITORY
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Create the project folder and extract the repository archive.
+# ------------------------------------------------------------------------------
+
+mkdir -p "$PROJECT_PARENT"
+cd "$PROJECT_PARENT"
+unzip -q "$ZIP_FILE"
+cd "$REPO"
+
+# ------------------------------------------------------------------------------
+# Create an isolated Python environment and install the package.
+# Python 3.10 or newer is required. The medical-images extra installs
+# NIfTI/SimpleITK/torchvision support for B4 preprocessing and hotspot masks.
+# PyRadiomics is intentionally separated because its upstream source build can
+# fail under pip build isolation; install it only in Section 11.1 when needed.
+# ------------------------------------------------------------------------------
+
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+pip install -e '.[dev,medical-images]'
+
+# ------------------------------------------------------------------------------
+# Run the packaged unit tests before adding real data.
+# ------------------------------------------------------------------------------
+
+pytest -q
+
+================================================================================
+SECTION 2. REQUIRED REAL-DATA DIRECTORY CONVENTION
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Create the repository data/output layout. This convention is used by all
+# commands below. Generated results remain under results/ and are Git-ignored.
+# ------------------------------------------------------------------------------
+
+mkdir -p \
+  data/tile_embeddings_json/PET \
+  data/tile_embeddings_json/hne \
+  data/pet_suvbw \
+  data/masks/lesion \
+  data/masks/tumour \
+  data/masks/normal_oesophagus \
+  data/hotspot_validation \
+  data/splits \
+  results/cv \
+  results/embeddings \
+  results/hotspot_validation \
+  external_outputs
+
+# ------------------------------------------------------------------------------
+# Final recommended layout after loading your data:
+# ------------------------------------------------------------------------------
+#
+# data/
+# ├── clinical_labels.csv
+# ├── module1_tiles_common.csv
+# ├── tile_embeddings_json/
+# │   ├── PET/
+# │   │   ├── SOG001_tile_embeddings.json
+# │   │   ├── SOG002_tile_embeddings.json
+# │   │   └── ...
+# │   └── hne/
+# │       ├── SOG001_tile_embeddings.json
+# │       ├── SOG002_tile_embeddings.json
+# │       └── ...
+# ├── pet_manifest.csv
+# ├── pet_suvbw/
+# │   ├── SOG001_PET.nii.gz       # or .npy; identical intensity convention
+# │   └── ...
+# ├── masks/
+# │   ├── lesion/                 # lesion masks for PET baselines
+# │   ├── tumour/                 # tumour masks for hotspot localisation
+# │   └── normal_oesophagus/      # patient-matched normal oesophagus masks
+# ├── hotspot_validation/
+# │   ├── mask_manifest.csv
+# │   └── hne_validation_phenotypes.csv
+# └── splits/
+#     └── cv5_seed0/              # generated by the CV command
+#
+# CRITICAL RULE FOR HOTSPOT LOCALISATION:
+# PET JSON files must contain PET tiles covering BOTH tumour and normal
+# oesophagus (or the broader oesophageal field). A lesion-only PET JSON cannot
+# be used to claim preferential tumour localisation.
+#
+# Training restriction is handled separately by module1_tiles_common.csv:
+#   - PET JSON directory: broad evaluation field, including normal oesophagus.
+#   - Module-1 CSV: coordinates retained for B1/B2/B3 training and ordinary retrieval.
+#   - Hotspot localisation code: reads all PET tiles from the PET JSON directory.
+
+================================================================================
+SECTION 3. REQUIRED INPUT FILES AND EXACT FORMATS
+================================================================================
+
+------------------------------------------------------------------------------
+3.1 Clinical labels: data/clinical_labels.csv
+------------------------------------------------------------------------------
+
+Purpose:
+  - Defines retrieval relevance labels.
+  - Defines predeclared patient subgroups.
+  - Used to create the five-fold patient-level split.
+
+Required columns:
+  patient_id                unique pseudonymised patient identifier
+  Clinical_Stage            example retrieval-relevance label
+  Survival                  example retrieval-relevance label
+
+Recommended subgroup columns:
+  Sex
+  Treatment_Group
+
+Example file:
+
+patient_id,Clinical_Stage,Survival,Sex,Treatment_Group
+SOG001,III,Alive_with_disease,Female,CXRT
+SOG002,III,Deceased_with_disease,Male,Chemotherapy
+SOG003,II,Alive_with_NSR,Male,Surgery
+
+Rules:
+  - One row per patient.
+  - Do not include duplicate patient_id values.
+  - Every evaluated label/subgroup should be present for evaluable patients.
+  - Use exactly the same patient ID string in every file and JSON filename.
+
+------------------------------------------------------------------------------
+3.2 PET tile embeddings: data/tile_embeddings_json/PET/<patient>.json
+------------------------------------------------------------------------------
+
+Purpose:
+  - Input to the PET branch and PET-only student.
+  - Source of candidate tiles for attention and hotspot validation.
+
+Accepted filenames for patient SOG001:
+  SOG001_tile_embeddings.json
+  SOG001_tile_embeddings_pet.json
+  SOG001_tile_embeddings(pet).json
+  SOG001.json
+
+Required JSON structure:
+
+[
+  {"coord": [100, 95, 0], "embedding": [0.001, 0.002, 0.003, "... 512 values total ..."]},
+  {"coord": [100, 95, 5], "embedding": [0.004, 0.005, 0.006, "... 512 values total ..."]}
+]
+
+Rules:
+  - coord order is [z, y, x] in integer PET-voxel coordinates.
+  - Every embedding array must contain 512 values for the supplied B1/B2/B3 YAML.
+  - For hotspot localisation, include tiles from tumour and normal oesophagus.
+  - PET tile coordinate convention must match the tumour/normal mask space.
+
+------------------------------------------------------------------------------
+3.3 H&E tile embeddings: data/tile_embeddings_json/hne/<patient>.json
+------------------------------------------------------------------------------
+
+Purpose:
+  - Multimodal teacher input during B1/B2/B3 training.
+  - B2 uses raw PET--H&E nearest-tile weak pseudo-label supervision and is an ablation only.
+  - B3 learns projection heads on training-fold paired patients only, freezes the
+    alignment, and assigns H&E-informed weak PET-tile labels in aligned space.
+
+Accepted filenames follow the same patient conventions as PET JSON files.
+
+Required JSON structure:
+
+[
+  {"embedding": [0.001, 0.002, 0.003, "... 512 values total ..."], "label": "proliferative"},
+  {"embedding": [0.004, 0.005, 0.006, "... 512 values total ..."], "label": "suppression"}
+]
+
+Rules:
+  - Every H&E embedding array must contain 512 values for the supplied config.
+  - Preserve the original weak-label vocabulary used in your experiment.
+  - In the existing loader, labels containing "supp" map to subtype bucket 0;
+    labels containing "instab" or "dna" map to bucket 1; labels containing
+    "aggr" or "prolif" map to bucket 2.
+  - These weak training labels must NOT be reused as confirmatory independent
+    H&E phenotype targets in the hotspot-concordance analysis.
+
+------------------------------------------------------------------------------
+3.4 Module-1 tile selection file: data/module1_tiles_common.csv
+------------------------------------------------------------------------------
+
+Purpose:
+  - Specifies PET tile coordinates retained for B1/B2/B3 training and ordinary
+    proposed-method retrieval indexing.
+  - Supplies an upstream hotspot/filter score.
+
+Required columns:
+  patient_id,z,y,x,score
+
+Optional column:
+  pet_file
+
+Example file:
+
+patient_id,z,y,x,score,pet_file
+SOG001,100,95,0,0.814,data/pet_suvbw/SOG001_PET.nii.gz
+SOG001,100,95,5,0.752,data/pet_suvbw/SOG001_PET.nii.gz
+SOG002,80,75,15,0.665,data/pet_suvbw/SOG002_PET.nii.gz
+
+Rules:
+  - Each (patient_id,z,y,x) retained in this CSV must exist in that patient's
+    PET JSON file.
+  - score is filtered using module1_score_threshold in the YAML configuration.
+  - Leave module1_score_threshold at 0.0 to retain all rows in this CSV.
+  - This CSV may contain the training/retrieval tile subset, even when the PET
+    JSON directory contains additional normal-oesophagus tiles for validation.
+
+------------------------------------------------------------------------------
+3.5 PET/lesion-mask manifest for radiomics and PET-MIP baselines:
+    data/pet_manifest.csv
+------------------------------------------------------------------------------
+
+Purpose:
+  - Used only for PET radiomics and PET-MIP CNN baseline feature extraction.
+
+Required columns:
+  patient_id,pet_path,mask_path
+
+Example file:
+
+patient_id,pet_path,mask_path
+SOG001,data/pet_suvbw/SOG001_PET.nii.gz,data/masks/lesion/SOG001_lesion.nii.gz
+SOG002,data/pet_suvbw/SOG002_PET.nii.gz,data/masks/lesion/SOG002_lesion.nii.gz
+
+Rules:
+  - PET images should use a declared, consistent intensity definition, e.g. SUVbw.
+  - Lesion masks must be aligned to PET space.
+  - Report PET units, voxel spacing, resampling and segmentation provenance.
+
+------------------------------------------------------------------------------
+3.6 Tumour/normal mask manifest for hotspot localisation:
+    data/hotspot_validation/mask_manifest.csv
+------------------------------------------------------------------------------
+
+Purpose:
+  - Provides held-out anatomical validation labels, not model training inputs.
+
+Required columns:
+  patient_id,tumour_mask_path,normal_mask_path
+
+Optional column:
+  pet_volume_path       enables high-SUV deletion and intratumour PET analyses
+
+Example using NPY volumes already stored in [z,y,x] order:
+
+patient_id,tumour_mask_path,normal_mask_path,pet_volume_path
+SOG001,data/masks/tumour/SOG001_tumour.npy,data/masks/normal_oesophagus/SOG001_normal.npy,data/pet_suvbw/SOG001_pet.npy
+SOG002,data/masks/tumour/SOG002_tumour.npy,data/masks/normal_oesophagus/SOG002_normal.npy,data/pet_suvbw/SOG002_pet.npy
+
+Rules:
+  - Tumour and normal masks must have identical shape and alignment to PET.
+  - Tumour and normal masks must not overlap.
+  - Recommended primary format: .npy arrays stored in [z,y,x] order.
+  - If you use NIfTI files in native nibabel [x,y,z] array order, pass
+    --mask_axis_order xyz during the ROI-manifest command.
+  - pet_volume_path is optional but recommended; provide SUVbw PET volumes in
+    the same array space as masks for high-SUV controls and PET plausibility.
+
+------------------------------------------------------------------------------
+3.7 Independent H&E phenotype table:
+    data/hotspot_validation/hne_validation_phenotypes.csv
+------------------------------------------------------------------------------
+
+Purpose:
+  - Tests non-spatial patient-level H&E concordance of PET representations on
+    held-out patients; it does NOT establish spatial PET-to-H&E correspondence.
+
+Required columns:
+  patient_id
+  at least one independent continuous pathology phenotype variable
+
+Recommended example columns:
+
+patient_id,tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction,histological_grade,independent_morphology_cluster
+SOG001,0.61,0.22,0.14,0.03,G2,Morphology_A
+SOG002,0.47,0.31,0.08,0.14,G3,Morphology_B
+
+Rules:
+  - Continuous H&E columns used in the command must be numerical.
+  - Select features derived independently from all B2/B3 weak training pseudo-labels,
+    for example tumour-cell fraction, stromal fraction, lymphocyte density,
+    necrosis fraction or pathologist-verified quantitative features.
+  - Do NOT use the B2/B3 training labels (e.g. proliferative/aggressive/suppression
+    weak categories) as confirmatory endpoints.
+
+------------------------------------------------------------------------------
+3.8 External method embedding interface: common NPZ
+------------------------------------------------------------------------------
+
+Purpose:
+  - Makes literature-derived vectors comparable under the same folds/evaluator.
+
+Required NPZ arrays:
+
+  pids        one-dimensional array of patient IDs
+  embeddings  two-dimensional float array [number_of_patients, feature_dimension]
+
+Python example:
+
+import numpy as np
+np.savez_compressed(
+    "results/embeddings/My_external_method.npz",
+    pids=np.asarray(["SOG001", "SOG002"]),
+    embeddings=np.asarray([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32),
+)
+
+Rules:
+  - Supply one finite embedding vector per patient.
+  - Frozen feature extractors may be exported once across the cohort.
+  - Any method fitted, normalised, calibrated or fine-tuned on your cohort must
+    be exported separately for each training fold and declared in --fitted_methods.
+
+================================================================================
+SECTION 4. LOAD YOUR REAL DATA INTO THE REPOSITORY CONVENTION
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Copy clinical labels and Module-1 CSV into the repository.
+# ------------------------------------------------------------------------------
+
+cp "$MY_CLINICAL_CSV" data/clinical_labels.csv
+cp "$MY_MODULE1_CSV" data/module1_tiles_common.csv
+
+# ------------------------------------------------------------------------------
+# Copy PET and H&E embedding JSON files. PET JSONs used for hotspot localisation
+# should cover tumour and normal oesophagus. H&E JSONs are required for B1/B2/B3.
+# ------------------------------------------------------------------------------
+
+rsync -av "$MY_PET_JSON_DIR"/ data/tile_embeddings_json/PET/
+rsync -av "$MY_HNE_JSON_DIR"/ data/tile_embeddings_json/hne/
+
+# ------------------------------------------------------------------------------
+# Copy or link raw/aligned PET volumes and masks for literature baselines and
+# hotspot localisation. Replace rsync with ln -s if you prefer not to copy data.
+# ------------------------------------------------------------------------------
+
+rsync -av "$MY_PET_NIFTI_DIR"/ data/pet_suvbw/
+rsync -av "$MY_LESION_MASK_DIR"/ data/masks/lesion/
+rsync -av "$MY_TUMOUR_MASK_DIR"/ data/masks/tumour/
+rsync -av "$MY_NORMAL_MASK_DIR"/ data/masks/normal_oesophagus/
+cp "$MY_HNE_PHENOTYPE_CSV" data/hotspot_validation/hne_validation_phenotypes.csv
+
+# ------------------------------------------------------------------------------
+# Manually create data/pet_manifest.csv and
+# data/hotspot_validation/mask_manifest.csv following Sections 3.5 and 3.6.
+# The following commands copy templates for editing.
+# ------------------------------------------------------------------------------
+
+cp examples/data/pet_manifest_template.csv data/pet_manifest.csv
+cp examples/data/hotspot_mask_manifest_template.csv data/hotspot_validation/mask_manifest.csv
+
+# Edit both manifest CSV files so every patient path points to your actual file.
+# Examples:
+#   nano data/pet_manifest.csv
+#   nano data/hotspot_validation/mask_manifest.csv
+
+================================================================================
+SECTION 5. PRE-FLIGHT INPUT VALIDATION BEFORE TRAINING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Run this validation command before training. It verifies:
+#   - required clinical columns and unique patient IDs;
+#   - required Module-1 columns;
+#   - PET/H&E JSON existence and 512-dimensional embeddings;
+#   - every Module-1 coordinate exists in PET JSON;
+#   - H&E validation features exist;
+#   - tumour/normal mask manifest patient coverage.
+# It does not modify any data.
+# ------------------------------------------------------------------------------
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+import numpy as np
+
+D_PET = 512
+D_HNE = 512
+root = Path('data')
+clinical = pd.read_csv(root / 'clinical_labels.csv')
+module1 = pd.read_csv(root / 'module1_tiles_common.csv')
+maskman = pd.read_csv(root / 'hotspot_validation/mask_manifest.csv')
+hnephen = pd.read_csv(root / 'hotspot_validation/hne_validation_phenotypes.csv')
+
+required_clinical = {'patient_id', 'Clinical_Stage', 'Survival'}
+required_m1 = {'patient_id', 'z', 'y', 'x', 'score'}
+required_mask = {'patient_id', 'tumour_mask_path', 'normal_mask_path'}
+missing = required_clinical - set(clinical.columns)
+assert not missing, f'clinical_labels.csv missing {sorted(missing)}'
+missing = required_m1 - set(module1.columns)
+assert not missing, f'module1_tiles_common.csv missing {sorted(missing)}'
+missing = required_mask - set(maskman.columns)
+assert not missing, f'mask_manifest.csv missing {sorted(missing)}'
+assert clinical['patient_id'].astype(str).is_unique, 'Duplicate patient_id in clinical_labels.csv'
+
+pids = clinical['patient_id'].astype(str).tolist()
+pet_dir = root / 'tile_embeddings_json/PET'
+hne_dir = root / 'tile_embeddings_json/hne'
+
+def locate(folder, pid, kind):
+    names = [f'{pid}_tile_embeddings.json', f'{pid}_tile_embeddings_{kind}.json',
+             f'{pid}_tile_embeddings({kind}).json', f'{pid}.json']
+    for name in names:
+        path = folder / name
+        if path.exists():
+            return path
+    return None
+
+problems = []
+module1_groups = {str(pid): g for pid, g in module1.groupby(module1['patient_id'].astype(str))}
+for pid in pids:
+    pet = locate(pet_dir, pid, 'pet')
+    hne = locate(hne_dir, pid, 'hne')
+    if pet is None:
+        problems.append(f'{pid}: missing PET JSON')
+        continue
+    if hne is None:
+        problems.append(f'{pid}: missing H&E JSON')
+    pet_items = json.loads(pet.read_text())
+    if not pet_items:
+        problems.append(f'{pid}: empty PET JSON')
+        continue
+    bad_pet = [i for i, x in enumerate(pet_items) if len(x.get('embedding', [])) != D_PET or len(x.get('coord', [])) != 3]
+    if bad_pet:
+        problems.append(f'{pid}: PET records with wrong coord/dimension: first={bad_pet[:3]}')
+    pet_coords = {tuple(map(int, x['coord'])) for x in pet_items if len(x.get('coord', [])) == 3}
+    if pid in module1_groups:
+        req_coords = set(zip(module1_groups[pid]['z'].astype(int), module1_groups[pid]['y'].astype(int), module1_groups[pid]['x'].astype(int)))
+        missing_coords = req_coords - pet_coords
+        if missing_coords:
+            problems.append(f'{pid}: {len(missing_coords)} Module-1 coordinates missing from PET JSON')
+    else:
+        problems.append(f'{pid}: no Module-1 rows')
+    if hne is not None:
+        hne_items = json.loads(hne.read_text())
+        bad_hne = [i for i, x in enumerate(hne_items) if len(x.get('embedding', [])) != D_HNE or 'label' not in x]
+        if bad_hne:
+            problems.append(f'{pid}: H&E records with wrong dimension/missing label: first={bad_hne[:3]}')
+
+missing_mask_pids = set(pids) - set(maskman['patient_id'].astype(str))
+if missing_mask_pids:
+    problems.append(f'mask_manifest missing {len(missing_mask_pids)} clinical patients')
+missing_hnephen = set(pids) - set(hnephen['patient_id'].astype(str))
+if missing_hnephen:
+    problems.append(f'hne_validation_phenotypes missing {len(missing_hnephen)} clinical patients')
+
+for col in ['tumour_cell_fraction', 'stromal_fraction', 'lymphocyte_density', 'necrosis_fraction']:
+    if col not in hnephen.columns:
+        problems.append(f'hne_validation_phenotypes missing expected continuous feature: {col}')
+
+if problems:
+    print('\n'.join('[FAIL] ' + p for p in problems))
+    raise SystemExit('Input validation failed. Correct the issues before training.')
+
+print(f'[OK] input validation passed for {len(pids)} patients')
+print(f'[OK] PET JSON folder: {pet_dir}')
+print(f'[OK] H&E JSON folder: {hne_dir}')
+print('[NOTE] This check confirms dimensions and files; confirm clinical approvals and mask alignment separately.')
+PY
+
+================================================================================
+SECTION 6. EDIT THE B1/B2/B3 CONFIGURATIONS FOR YOUR DATA
+================================================================================
+
+# ------------------------------------------------------------------------------
+# This command updates the provided YAML files with the canonical data paths,
+# device and initial training settings. Architecture values are deliberately
+# kept as provided because downstream indexing/validation assumes:
+#   d_pet_in=512, d_he_in=512, d_model=32, k_pet=4, n_heads=2,
+#   n_layers=1, d_ff=128.
+# For a first real-data smoke test, set EPOCHS=1. For the final analysis,
+# replace EPOCHS with your prespecified training epoch count before creating CV
+# fold configs.
+# ------------------------------------------------------------------------------
+
+export EPOCHS=1
+# export EPOCHS=1000    # example final setting only after the smoke test passes
+
+python - <<PY
+from pathlib import Path
+import os, yaml
+config_paths = {
+    'b1': Path('configs/distillation_b1.yaml'),
+    'b2': Path('configs/distillation_b2.yaml'),
+    'b3': Path('configs/distillation_b3_aligned.yaml'),
+}
+for method, path in config_paths.items():
+    cfg = yaml.safe_load(path.read_text())
+    cfg['paths']['pet_json_folder'] = 'data/tile_embeddings_json/PET'
+    cfg['paths']['hne_json_folder'] = 'data/tile_embeddings_json/hne'
+    cfg['paths']['module1_tiles_csv'] = 'data/module1_tiles_common.csv'
+    cfg['model']['d_pet_in'] = 512
+    cfg['model']['d_he_in'] = 512
+    cfg['training']['device'] = os.environ.get('DEVICE', 'cpu')
+    cfg['training']['teacher_epochs'] = int(os.environ.get('EPOCHS', '1'))
+    cfg['training']['student_epochs'] = int(os.environ.get('EPOCHS', '1'))
+    cfg['training']['legacy_reset_teacher_optimizer_each_epoch'] = False
+    if method == 'b3':
+        cfg['alignment']['fit_partition'] = 'train_only'
+        cfg['alignment']['freeze_before_teacher_supervision'] = True
+        cfg['alignment']['minimum_tile_similarity'] = 0.0
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    print('[OK] updated', path)
+PY
+
+# ------------------------------------------------------------------------------
+# Review configurations before creating fold-specific versions.
+# ------------------------------------------------------------------------------
+
+cat configs/distillation_b1.yaml
+cat configs/distillation_b2.yaml
+cat configs/distillation_b3_aligned.yaml
+
+# B3 review points before final training:
+#   alignment.fit_partition: train_only
+#   alignment.freeze_before_teacher_supervision: true
+#   preprocessing.aligned_tile_pseudo_from_he: true
+#   preprocessing.tile_pseudo_from_he: false
+#   alignment.minimum_tile_similarity: pre-specified acceptance threshold
+
+================================================================================
+SECTION 6B. NORMALISE EXTERNALLY SUPPLIED CSV ENCODING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Clinical spreadsheets exported by Microsoft Excel may be encoded as Windows-
+# 1252. A smart apostrophe appears as byte 0x92 and will fail strict UTF-8 reads
+# in older repository versions. The patched repository reads these files with
+# an auditable fallback; for the final reproducible run, convert all externally
+# supplied CSV inputs to canonical UTF-8 before creating folds. A backup is kept.
+# ------------------------------------------------------------------------------
+
+python scripts/utilities/convert_csv_to_utf8.py --input_csv data/clinical_labels.csv --in_place
+python scripts/utilities/convert_csv_to_utf8.py --input_csv data/module1_tiles_common.csv --in_place
+python scripts/utilities/convert_csv_to_utf8.py --input_csv data/pet_manifest.csv --in_place
+python scripts/utilities/convert_csv_to_utf8.py --input_csv data/hotspot_validation/mask_manifest.csv --in_place
+python scripts/utilities/convert_csv_to_utf8.py --input_csv data/hotspot_validation/hne_validation_phenotypes.csv --in_place
+
+# Confirm that the clinical table is now valid UTF-8 and includes the fold fields.
+python - <<'PY'
+import pandas as pd
+df = pd.read_csv('data/clinical_labels.csv', encoding='utf-8')
+required = {'patient_id','Clinical_Stage','Survival','Sex','Treatment_Group'}
+missing = required - set(df.columns)
+assert not missing, f'Missing columns: {sorted(missing)}'
+print(f'[OK] UTF-8 clinical table: {len(df)} patients; columns present for CV/subgroups')
+PY
+
+================================================================================
+SECTION 7. CREATE THE PATIENT-LEVEL FIVE-FOLD SPLITS
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Primary revised protocol: each patient is held out as a test query in one
+# outer fold. Clinical_Stage is used for stratification here. Modify the label
+# only if your primary retrieval target differs or the label has insufficient
+# samples per fold. Audit columns are for descriptive reporting/subgroups.
+# ------------------------------------------------------------------------------
+
+python scripts/make_cv_manifest.py \
+  --patients_csv data/clinical_labels.csv \
+  --out_dir data/splits/cv5_seed0 \
+  --n_splits 5 \
+  --stratify_cols Clinical_Stage \
+  --audit_cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --val_frac 0.10 \
+  --seed 0
+
+# ------------------------------------------------------------------------------
+# Inspect generated folds and the long-format CV manifest.
+# ------------------------------------------------------------------------------
+
+ls -lh data/splits/cv5_seed0/
+head -n 10 data/splits/cv5_seed0/cv_manifest_long.csv
+
+# ------------------------------------------------------------------------------
+# Generate separate B1/B2/B3 YAML files for each fold. Keep --seed_mode fixed for
+# primary comparison so differences reflect fold composition rather than seed.
+# ------------------------------------------------------------------------------
+
+python scripts/prepare_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b1_config configs/distillation_b1.yaml \
+  --b2_config configs/distillation_b2.yaml \
+  --b3_config configs/distillation_b3_aligned.yaml \
+  --out_dir configs/cv \
+  --results_root results/cv \
+  --seed_mode fixed
+
+# ------------------------------------------------------------------------------
+# Dry-run every generated training command before consuming compute time.
+# ------------------------------------------------------------------------------
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/run_distillation_config.py --config "configs/cv/b1_fold_${FOLD}.yaml" --dry_run
+  python scripts/run_distillation_config.py --config "configs/cv/b2_fold_${FOLD}.yaml" --dry_run
+  python scripts/run_distillation_config.py --config "configs/cv/b3_fold_${FOLD}.yaml" --dry_run
+done
+
+================================================================================
+SECTION 8. ONE-FOLD SMOKE TEST BEFORE FULL TRAINING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Recommended first real-data test: leave EPOCHS=1 in the base YAML, regenerate
+# configs/cv if necessary, then train only fold 1. Confirm that checkpoints and
+# histories are written without missing-patient or dimension errors.
+# ------------------------------------------------------------------------------
+
+python scripts/run_distillation_config.py --config configs/cv/b1_fold_1.yaml
+python scripts/run_distillation_config.py --config configs/cv/b2_fold_1.yaml
+python scripts/run_distillation_config.py --config configs/cv/b3_fold_1.yaml
+
+# ------------------------------------------------------------------------------
+# Expected smoke-test outputs:
+# ------------------------------------------------------------------------------
+
+ls -lh results/cv/fold_1/B1/
+ls -lh results/cv/fold_1/B2/
+ls -lh results/cv/fold_1/B3/
+
+# Required successful files include:
+#   results/cv/fold_1/B1/student_pet_only.pt
+#   results/cv/fold_1/B2/student_pet_only.pt
+#   results/cv/fold_1/B1/resolved_experiment_config.json
+#   results/cv/fold_1/B2/resolved_experiment_config.json
+#   results/cv/fold_1/B1/train_patients.csv
+#   results/cv/fold_1/B2/train_patients.csv
+#   results/cv/fold_1/B3/student_pet_only.pt
+#   results/cv/fold_1/B3/alignment_metadata.json
+#   results/cv/fold_1/B3/alignment_training_patients.csv
+#   results/cv/fold_1/B3/teacher_tile_pseudo_label_coverage.csv
+# Verify that alignment_training_patients.csv contains training-fold patients only.
+
+================================================================================
+SECTION 9. FINAL FIVE-FOLD B1/B2/B3 TRAINING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# BEFORE FINAL TRAINING: set final prespecified training epochs and regenerate
+# fold YAMLs so every fold records the same final hyperparameters.
+# Example uses 1000 epochs as in the provided config; modify only if prespecified.
+# ------------------------------------------------------------------------------
+
+export EPOCHS=1000
+python - <<PY
+from pathlib import Path
+import os, yaml
+config_paths = {
+    'b1': Path('configs/distillation_b1.yaml'),
+    'b2': Path('configs/distillation_b2.yaml'),
+    'b3': Path('configs/distillation_b3_aligned.yaml'),
+}
+for method, path in config_paths.items():
+    cfg = yaml.safe_load(path.read_text())
+    cfg['training']['teacher_epochs'] = int(os.environ['EPOCHS'])
+    cfg['training']['student_epochs'] = int(os.environ['EPOCHS'])
+    cfg['training']['device'] = os.environ.get('DEVICE', 'cpu')
+    cfg['training']['legacy_reset_teacher_optimizer_each_epoch'] = False
+    if method == 'b3':
+        cfg['alignment']['fit_partition'] = 'train_only'
+        cfg['alignment']['freeze_before_teacher_supervision'] = True
+        cfg['alignment']['minimum_tile_similarity'] = 0.0
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    print('[OK] set final epochs in', path)
+PY
+
+python scripts/prepare_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b1_config configs/distillation_b1.yaml \
+  --b2_config configs/distillation_b2.yaml \
+  --b3_config configs/distillation_b3_aligned.yaml \
+  --out_dir configs/cv \
+  --results_root results/cv \
+  --seed_mode fixed
+
+# ------------------------------------------------------------------------------
+# Run final B1, B2 and B3 training independently within every outer fold.
+# B3 is the preferred proposed method; B2 is retained as a raw-space ablation.
+# This may be executed with DEVICE=cuda after GPU-memory validation.
+# ------------------------------------------------------------------------------
+
+for FOLD in 1 2 3 4 5; do
+  echo "[RUN] Training B1 fold ${FOLD}"
+  python scripts/run_distillation_config.py --config "configs/cv/b1_fold_${FOLD}.yaml"
+  echo "[RUN] Training B2 fold ${FOLD} (raw-space ablation)"
+  python scripts/run_distillation_config.py --config "configs/cv/b2_fold_${FOLD}.yaml"
+  echo "[RUN] Training B3 fold ${FOLD} (preferred train-fold aligned model)"
+  python scripts/run_distillation_config.py --config "configs/cv/b3_fold_${FOLD}.yaml"
+  test -f "results/cv/fold_${FOLD}/B3/alignment_metadata.json"
+  test -f "results/cv/fold_${FOLD}/B3/alignment_training_patients.csv"
+  test -f "results/cv/fold_${FOLD}/B3/teacher_tile_pseudo_label_coverage.csv"
+done
+
+# ------------------------------------------------------------------------------
+# Audit B3 train-only alignment after all folds complete.
+# ------------------------------------------------------------------------------
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+cv = pd.read_csv('data/splits/cv5_seed0/cv_manifest_long.csv')
+for fold in range(1, 6):
+    fitted = set(pd.read_csv(f'results/cv/fold_{fold}/B3/alignment_training_patients.csv')['patient_id'].astype(str))
+    test = set(cv.loc[(cv.fold == fold) & (cv.split == 'test'), 'patient_id'].astype(str))
+    leaked = fitted & test
+    assert not leaked, f'B3 fold {fold}: held-out test patients found in alignment fit: {sorted(leaked)}'
+    print(f'[OK] B3 fold {fold}: {len(fitted)} aligner-fit patients; no test leakage')
+PY
+
+================================================================================
+SECTION 10. EXPORT FOLD-SPECIFIC B1/B2/B3 RETRIEVAL EMBEDDINGS
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Build retrieval indices for every fold-trained student. The index builder
+# uses the Module-1 coordinate subset for ordinary clinical retrieval. It writes
+# z_hot and z_global. The CV evaluator later applies train gallery/test query
+# restrictions from the fold manifest.
+# ------------------------------------------------------------------------------
+
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "results/cv/fold_${FOLD}/embeddings"
+
+  python scripts/build_retrieval_index.py \
+    --data_mode json_embeddings \
+    --data_root ignored \
+    --pet_json_folder data/tile_embeddings_json/PET \
+    --module1_tiles_csv data/module1_tiles_common.csv \
+    --module1_score_threshold 0.0 \
+    --d_pet_in 512 \
+    --pet_only \
+    --ckpt "results/cv/fold_${FOLD}/B1/student_pet_only.pt" \
+    --out_dir "results/cv/fold_${FOLD}/B1/retrieval_index" \
+    --topk_hotspots 10 \
+    --device "$DEVICE"
+
+  python scripts/build_retrieval_index.py \
+    --data_mode json_embeddings \
+    --data_root ignored \
+    --pet_json_folder data/tile_embeddings_json/PET \
+    --module1_tiles_csv data/module1_tiles_common.csv \
+    --module1_score_threshold 0.0 \
+    --d_pet_in 512 \
+    --pet_only \
+    --ckpt "results/cv/fold_${FOLD}/B2/student_pet_only.pt" \
+    --out_dir "results/cv/fold_${FOLD}/B2/retrieval_index" \
+    --topk_hotspots 10 \
+    --device "$DEVICE"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B1/retrieval_index/index.npz" \
+    --key z_hot \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B1_hotspot.npz"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B1/retrieval_index/index.npz" \
+    --key z_global \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B1_global.npz"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B2/retrieval_index/index.npz" \
+    --key z_hot \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B2_hotspot.npz"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B2/retrieval_index/index.npz" \
+    --key z_global \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B2_global.npz"
+
+  # B3 is the preferred method: its PET-only student was trained using frozen
+  # train-fold-aligned PET--H&E supervision. At inference/indexing it consumes PET only.
+  python scripts/build_retrieval_index.py \
+    --data_mode json_embeddings \
+    --data_root ignored \
+    --pet_json_folder data/tile_embeddings_json/PET \
+    --module1_tiles_csv data/module1_tiles_common.csv \
+    --module1_score_threshold 0.0 \
+    --d_pet_in 512 \
+    --pet_only \
+    --ckpt "results/cv/fold_${FOLD}/B3/student_pet_only.pt" \
+    --out_dir "results/cv/fold_${FOLD}/B3/retrieval_index" \
+    --topk_hotspots 10 \
+    --device "$DEVICE"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B3/retrieval_index/index.npz" \
+    --key z_hot \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B3_hotspot.npz"
+
+  python scripts/baselines/export_internal_index.py \
+    --index_npz "results/cv/fold_${FOLD}/B3/retrieval_index/index.npz" \
+    --key z_global \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/B3_global.npz"
+done
+
+================================================================================
+SECTION 11. PET-ADAPTED LITERATURE/EXTERNAL BASELINES
+================================================================================
+
+------------------------------------------------------------------------------
+11.1 PET radiomics baseline: optional separate environment and fold-specific extraction
+------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# IMPORTANT INSTALLATION NOTE:
+# PyRadiomics is optional and is NOT required for B1/B2/B3/B4a/B4b, hotspot
+# visualisation, NIfTI mask validation or H&E-concordance analysis. It is only
+# required if you include the PET-radiomics comparator. In Python 3.10 the PyPI
+# source package can fail during pip build isolation with a missing NumPy error.
+# Keep the main B4 environment unchanged and run radiomics in a separate venv.
+# ------------------------------------------------------------------------------
+
+python3 -m venv .venv-radiomics
+source .venv-radiomics/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install 'numpy==1.26.4' 'pandas>=2.0,<3' 'scipy>=1.10,<2' 'PyYAML>=6.0' 'SimpleITK>=2.3'
+python -m pip install --no-build-isolation 'pyradiomics==3.0.1'
+python -c "import radiomics; print('[OK] PyRadiomics', radiomics.__version__)"
+
+# If the preceding source build still fails, use the official PyRadiomics Conda
+# or Docker installation described in docs/pyradiomics_optional_install.md, or
+# omit this optional baseline while running the remaining B1--B4 comparisons.
+
+# Radiomics must be generated separately for each fold because imputation and
+# standardisation are fitted using training/gallery patients only.
+# The supplied YAML assumes SUVbw PET, original images, 2-mm isotropic
+# resampling and 0.25-SUV bin width. Confirm and amend this before final use.
+
+cat configs/baselines/pet_radiomics_suvbw_example.yaml
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/baselines/extract_pet_radiomics.py \
+    --manifest_csv data/pet_manifest.csv \
+    --splits_csv "data/splits/cv5_seed0/fold_${FOLD}.csv" \
+    --fit_split train \
+    --params_yaml configs/baselines/pet_radiomics_suvbw_example.yaml \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/PET_radiomics.npz"
+done
+
+# Return to the primary B4 environment for CONCH/B4 and shared evaluation.
+deactivate
+source .venv/bin/activate
+
+------------------------------------------------------------------------------
+11.2 PET-MIP CNN feature baselines: frozen extractors may be computed once
+------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# These baselines apply off-the-shelf frozen feature extractors to PET MIP
+# renderings. No local cohort fitting is used; therefore the same NPZ may be
+# evaluated across all folds. Report them as PET-adapted transfer baselines.
+# ------------------------------------------------------------------------------
+
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/pet_manifest.csv \
+  --model resnet50 \
+  --out_npz results/embeddings/Mahbod_ResNet50_PET_MIP.npz \
+  --device "$DEVICE"
+
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/pet_manifest.csv \
+  --model densenet121 \
+  --out_npz results/embeddings/Mahbod_DenseNet121_PET_MIP.npz \
+  --device "$DEVICE"
+
+------------------------------------------------------------------------------
+11.3 Optional external official-repository feature exports
+------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# Clone official repositories to external/ when you intend to run them.
+# Do not vendor their code into this repository; retain upstream licences and
+# record repository commit IDs and model/checkpoint identifiers in the paper.
+# ------------------------------------------------------------------------------
+
+bash scripts/baselines/install_external_repos.sh external
+
+# ------------------------------------------------------------------------------
+# After running an upstream Denner- or Mahbod-style method locally, arrange the
+# exported patient vectors as one .npy file per patient:
+#   external_outputs/denner_model/SOG001.npy
+#   external_outputs/denner_model/SOG002.npy
+# Then import into the common interface.
+# ------------------------------------------------------------------------------
+
+python scripts/baselines/import_embeddings.py \
+  --embedding_dir external_outputs/denner_model \
+  --manifest_csv data/clinical_labels.csv \
+  --out_npz results/embeddings/Denner_FM_export.npz
+
+python scripts/baselines/import_embeddings.py \
+  --embedding_dir external_outputs/mahbod_foundation_model \
+  --manifest_csv data/clinical_labels.csv \
+  --out_npz results/embeddings/Mahbod_foundation_export.npz
+
+# ------------------------------------------------------------------------------
+# RadiomicsRetrieval adaptation: if preprocessing, normalisation, training or
+# calibration uses your cohort, run the upstream workflow independently per
+# fold using only that fold's train set for fitting, then import per-fold DBs.
+# ------------------------------------------------------------------------------
+
+for FOLD in 1 2 3 4 5; do
+  # FIRST run RadiomicsRetrieval locally for this fold and create:
+  # external_outputs/RadiomicsRetrieval/fold_${FOLD}/db/
+  python scripts/baselines/import_radiomicsretrieval_db.py \
+    --db_dir "external_outputs/RadiomicsRetrieval/fold_${FOLD}/db" \
+    --mode img \
+    --out_npz "results/cv/fold_${FOLD}/embeddings/RadiomicsRetrieval_img.npz"
+done
+
+# IMPORTANT:
+# Omit optional method lines from the benchmark command if you have not yet
+# generated the corresponding NPZ files. Do not create dummy literature results.
+
+================================================================================
+SECTION 12. RUN THE FIVE-FOLD RETRIEVAL COMPARISON, SUBGROUPS AND UNCERTAINTY
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Primary comparison command containing immediately runnable internal and PET
+# baselines. B1/B2/B3 and PET radiomics are declared fitted methods because their
+# outputs must be separately generated within each fold. B3 is the preferred
+# reference; B2 remains the raw PET--H&E matching ablation.
+# ------------------------------------------------------------------------------
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B2_global=results/cv/fold_{fold}/embeddings/B2_global.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'B1_global=results/cv/fold_{fold}/embeddings/B1_global.npz' \
+  --method 'PET_radiomics=results/cv/fold_{fold}/embeddings/PET_radiomics.npz' \
+  --method 'Mahbod_ResNet50_PET_MIP=results/embeddings/Mahbod_ResNet50_PET_MIP.npz' \
+  --method 'Mahbod_DenseNet121_PET_MIP=results/embeddings/Mahbod_DenseNet121_PET_MIP.npz' \
+  --fitted_methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global,PET_radiomics \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir results/cv5_benchmark
+
+# ------------------------------------------------------------------------------
+# OPTIONAL expanded comparison: append any external methods you actually ran.
+# Uncomment only after the stated NPZ output exists and passes patient coverage.
+# ------------------------------------------------------------------------------
+
+# python scripts/benchmark_retrieval_cv.py \
+#   --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+#   --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+#   --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+#   --method 'B2_global=results/cv/fold_{fold}/embeddings/B2_global.npz' \
+#   --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+#   --method 'PET_radiomics=results/cv/fold_{fold}/embeddings/PET_radiomics.npz' \
+#   --method 'Mahbod_ResNet50_PET_MIP=results/embeddings/Mahbod_ResNet50_PET_MIP.npz' \
+#   --method 'Mahbod_DenseNet121_PET_MIP=results/embeddings/Mahbod_DenseNet121_PET_MIP.npz' \
+#   --method 'Denner_FM_export=results/embeddings/Denner_FM_export.npz' \
+#   --method 'Mahbod_foundation_export=results/embeddings/Mahbod_foundation_export.npz' \
+#   --method 'RadiomicsRetrieval_img=results/cv/fold_{fold}/embeddings/RadiomicsRetrieval_img.npz' \
+#   --fitted_methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,PET_radiomics,RadiomicsRetrieval_img \
+#   --labels_csv data/clinical_labels.csv \
+#   --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+#   --label_cols Clinical_Stage,Survival \
+#   --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+#   --ks 1,3,5,7,10 --reference_method B3_hotspot \
+#   --min_subgroup_queries 10 --n_boot 2000 --n_perm 10000 --seed 0 \
+#   --out_dir results/cv5_benchmark_external
+
+# ------------------------------------------------------------------------------
+# Expected benchmark result files:
+# ------------------------------------------------------------------------------
+#
+# results/cv5_benchmark/
+# ├── cv_metrics_per_query.csv
+# ├── cv_metrics_summary.csv
+# ├── cv_pairwise_significance.csv
+# ├── subgroup_metrics_summary.csv
+# ├── subgroup_pairwise_significance.csv
+# ├── method_coverage_by_fold.csv
+# ├── label_query_eligibility_by_fold.csv
+# └── cv_evaluation_protocol.json
+
+================================================================================
+SECTION 13. PREPARE HOTSPOT VALIDATION INPUTS
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Confirm the normal oesophagus masks and independent H&E phenotype values are
+# arranged exactly as required before running hotspot validation.
+# ------------------------------------------------------------------------------
+
+head -n 5 data/hotspot_validation/mask_manifest.csv
+head -n 5 data/hotspot_validation/hne_validation_phenotypes.csv
+
+# ------------------------------------------------------------------------------
+# Choose mask axis order:
+#   zyx : .npy arrays already arranged in [z,y,x], matching PET tile coords.
+#   xyz : native NIfTI arrays read by nibabel that need transposition to [z,y,x].
+# This runbook uses zyx. Change only if your mask/PET files are native NIfTI.
+# ------------------------------------------------------------------------------
+
+export MASK_AXIS_ORDER=zyx
+# export MASK_AXIS_ORDER=xyz
+
+================================================================================
+SECTION 14. HOTSPOT VALIDATION 1/3 AND 2/3: ROI TILE LABELLING AND EXPORT
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Map every PET tile coordinate to tumour, clean normal oesophagus,
+# boundary/mixed or other regions. Clean normal excludes a two-voxel dilated
+# tumour boundary to reduce partial-volume contamination.
+# ------------------------------------------------------------------------------
+
+python scripts/validation/prepare_hotspot_roi_manifest.py \
+  --mask_manifest_csv data/hotspot_validation/mask_manifest.csv \
+  --pet_json_folder data/tile_embeddings_json/PET \
+  --out_csv data/hotspot_validation/tile_region_assignments.csv \
+  --tile_size 5,5,5 \
+  --coord_mode center \
+  --min_overlap 0.50 \
+  --boundary_dilation_voxels 2 \
+  --mask_axis_order "$MASK_AXIS_ORDER"
+
+# ------------------------------------------------------------------------------
+# Review region counts. Each evaluable patient requires at least tumour and
+# clean-normal tiles; a patient lacking either region cannot contribute to the
+# primary tumour-versus-normal localisation estimate.
+# ------------------------------------------------------------------------------
+
+python - <<'PY'
+import pandas as pd
+x = pd.read_csv('data/hotspot_validation/tile_region_assignments.csv')
+print(pd.crosstab(x['patient_id'], x['region']).head(20))
+print('\nOverall tile-region totals:')
+print(x['region'].value_counts())
+counts = x.pivot_table(index='patient_id', columns='region', values='z', aggfunc='count', fill_value=0)
+for c in ['tumour', 'normal_clean']:
+    if c not in counts.columns:
+        counts[c] = 0
+eligible = counts[(counts['tumour'] >= 2) & (counts['normal_clean'] >= 2)]
+print(f'\nPatients eligible with >=2 tumour and >=2 clean-normal tiles: {len(eligible)}/{len(counts)}')
+PY
+
+# ------------------------------------------------------------------------------
+# Run fold-specific PET-only students over the broad PET tile field and export:
+#   - original z_hot / z_global;
+#   - top-attention, low-attention and random subset representations;
+#   - deletion representations for high/low/random tiles;
+#   - optional high-SUV deletion representations if pet_volume_path is supplied.
+# Masks label outputs only; they do not create the student attention scores.
+# ------------------------------------------------------------------------------
+
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B1=configs/cv/b1_fold_{fold}.yaml::results/cv/fold_{fold}/B1/student_pet_only.pt' \
+  --model 'B2=configs/cv/b2_fold_{fold}.yaml::results/cv/fold_{fold}/B2/student_pet_only.pt' \
+  --model 'B3=configs/cv/b3_fold_{fold}.yaml::results/cv/fold_{fold}/B3/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_json_folder data/tile_embeddings_json/PET \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 \
+  --input_scope all \
+  --candidate_scope all \
+  --device "$DEVICE" \
+  --seed 0 \
+  --out_dir results/hotspot_validation/representations
+
+================================================================================
+SECTION 15. HOTSPOT VALIDATION 3/3: FAITHFULNESS, LOCALISATION AND H&E CONCORDANCE
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Evaluate all three hotspot claims on held-out patients:
+#   1) High-attention deletion causes greater retrieval reduction than controls.
+#   2) Attention is enriched in tumour versus clean normal oesophagus.
+#   3) Top-attention PET representation better preserves independent H&E
+#      phenotype similarity than low-attention/random/global controls.
+# ------------------------------------------------------------------------------
+
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B1,B2,B3 \
+  --representations_dir results/hotspot_validation/representations \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 \
+  --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 \
+  --reference_method B3 \
+  --min_region_tiles 2 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir results/hotspot_validation/evaluation
+
+# ------------------------------------------------------------------------------
+# Expected hotspot-validation outputs:
+# ------------------------------------------------------------------------------
+#
+# results/hotspot_validation/evaluation/
+# ├── faithfulness/
+# │   ├── faithfulness_metrics_per_query.csv
+# │   ├── faithfulness_metric_drops_per_query.csv
+# │   ├── faithfulness_drop_summary.csv
+# │   └── faithfulness_paired_tests.csv
+# ├── localisation/
+# │   ├── localisation_per_patient.csv
+# │   ├── localisation_summary.csv
+# │   ├── localisation_method_comparison.csv
+# │   ├── localisation_against_chance.csv
+# │   ├── intratumour_pet_plausibility_per_patient.csv
+# │   └── intratumour_pet_plausibility_summary.csv
+# ├── hne_concordance/
+# │   ├── hne_similarity_concordance_per_query.csv
+# │   ├── hne_similarity_concordance_summary.csv
+# │   └── hne_similarity_concordance_tests.csv
+# └── hotspot_validation_protocol.json
+
+================================================================================
+SECTION 16. MINIMUM REPORTING CHECKLIST FOR THE MANUSCRIPT/REBUTTAL
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Do not report only the best metric. Archive and report these files first.
+# ------------------------------------------------------------------------------
+
+# Main CBMIR comparison:
+#   results/cv5_benchmark/cv_metrics_summary.csv
+#   results/cv5_benchmark/cv_pairwise_significance.csv
+#   results/cv5_benchmark/subgroup_metrics_summary.csv
+#   results/cv5_benchmark/method_coverage_by_fold.csv
+#   results/cv5_benchmark/label_query_eligibility_by_fold.csv
+#
+# Hotspot claim validation:
+#   results/hotspot_validation/evaluation/faithfulness/faithfulness_drop_summary.csv
+#   results/hotspot_validation/evaluation/faithfulness/faithfulness_paired_tests.csv
+#   results/hotspot_validation/evaluation/localisation/localisation_summary.csv
+#   results/hotspot_validation/evaluation/localisation/localisation_against_chance.csv
+#   results/hotspot_validation/evaluation/hne_concordance/hne_similarity_concordance_summary.csv
+#   results/hotspot_validation/evaluation/hne_concordance/hne_similarity_concordance_tests.csv
+#
+# Interpret claims conservatively:
+#   - A larger high-attention deletion drop supports retrieval faithfulness.
+#   - Tumour-versus-normal enrichment supports clinically plausible anatomical
+#     localisation within the oesophagus.
+#   - Non-spatial H&E concordance supports patient-level pathology association.
+#   - B3-versus-B2 effects test the benefit of train-fold learned PET--H&E
+#     alignment over raw-space weak label transfer.
+#   - None of these alone proves microscopic biopsy-target localisation.
+
+================================================================================
+SECTION 17. PACKAGE GENERATED RESULTS FOR RECORD KEEPING
+================================================================================
+
+# ------------------------------------------------------------------------------
+# Archive configuration, fold splits and generated CSV/JSON outputs after the
+# completed run. Do not include private raw images or embeddings unless your
+# governance approval allows secure transfer.
+# ------------------------------------------------------------------------------
+
+mkdir -p run_archive
+cp -r configs/cv run_archive/
+cp -r data/splits/cv5_seed0 run_archive/
+cp configs/distillation_b1.yaml configs/distillation_b2.yaml configs/distillation_b3_aligned.yaml run_archive/
+cp -r results/cv/fold_*/B3/alignment_metadata.json run_archive/ 2>/dev/null || true
+cp -r results/cv/fold_*/B3/alignment_training_patients.csv run_archive/ 2>/dev/null || true
+cp -r results/cv/fold_*/B3/teacher_tile_pseudo_label_coverage.csv run_archive/ 2>/dev/null || true
+cp -r results/cv5_benchmark run_archive/ 2>/dev/null || true
+cp -r results/hotspot_validation/evaluation run_archive/ 2>/dev/null || true
+
+tar -czf virtual_biopsy_cv5_validation_results_metadata.tar.gz run_archive
+sha256sum virtual_biopsy_cv5_validation_results_metadata.tar.gz
+
+================================================================================
+END OF REAL-DATA RUNBOOK
+================================================================================
+
+================================================================================
+SECTION 18. EXPERIMENTAL B4 EXTENSION: CONCH-ANCHORED PET ADAPTATION
+================================================================================
+
+# ------------------------------------------------------------------------------
+# SCIENTIFIC ROLE OF B4
+# ------------------------------------------------------------------------------
+# B3 remains the preferred corrected embedding-space supervision method until
+# real held-out results establish superiority of B4. B4 is an additional
+# experiment testing whether the existing H&E-CONCH phenotype anchor can inform
+# PET hotspot learning more directly.
+#
+# B4a: PET images are rendered as three-channel orthogonal PET pseudo-RGB tiles;
+#      frozen CONCH features are extracted for PET and H&E; a PET adapter and
+#      attention pooler are fitted using paired TRAINING-FOLD patients only.
+#      B4a itself performs PET-only inference but still requires CONCH feature
+#      extraction at deployment.
+#
+# B4b: distils the fold-specific B4a PET hotspot evidence into the lightweight
+#      PET-only student that consumes the original PET embeddings used by B1-B3.
+#
+# CONCH LIMITATION:
+# CONCH is a histopathology vision-language foundation model, not a validated PET
+# encoder. B4 is therefore an experimental domain-transfer comparison. No
+# spatial PET-to-H&E correspondence or biopsy-target claim follows from B4.
+# ------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# 18.1 Additional B4 inputs and directory arrangement
+# ------------------------------------------------------------------------------
+# Required inputs beyond Sections 2-4:
+#   - Quantitative PET volumes in PET tile-coordinate space (preferably SUVbw).
+#   - PET coordinate CSV covering BOTH tumour and normal oesophagus tiles.
+#   - H&E tile image paths OR H&E-CONCH embeddings extracted with the identical
+#     CONCH embedding setting used for PET.
+#   - User-authorised official CONCH checkpoint (weights are not redistributed).
+#
+# Recommended B4 directories:
+# data/
+# ├── b4/
+# │   ├── pet_volume_manifest.csv
+# │   ├── hne_image_manifest.csv
+# │   ├── pet_conch_rgb/                    # generated PNGs
+# │   └── pet_conch_rgb_manifest.csv         # generated
+# └── tile_embeddings_json/
+#     ├── PET_CONCH/                         # generated CONCH PET vectors
+#     └── HNE_CONCH/                         # generated CONCH H&E vectors
+#
+# PET volume manifest format:
+# patient_id,pet_volume_path
+# SOG001,data/pet_suvbw/SOG001_pet.npy
+# SOG002,data/pet_suvbw/SOG002_pet.npy
+#
+# H&E tile image manifest format (labels are retained for provenance, but B4a
+# uses frozen H&E feature anchors at patient level):
+# patient_id,image_path,label
+# SOG001,data/hne_tiles/SOG001_tile_0001.png,proliferative
+# SOG001,data/hne_tiles/SOG001_tile_0002.png,suppression
+# ------------------------------------------------------------------------------
+
+mkdir -p data/b4 data/b4/pet_conch_rgb \
+  data/tile_embeddings_json/PET_CONCH data/tile_embeddings_json/HNE_CONCH
+cp examples/data/b4/pet_volume_manifest_template.csv data/b4/pet_volume_manifest.csv
+cp examples/data/b4/hne_image_manifest_template.csv data/b4/hne_image_manifest.csv
+# Edit the two CSVs to point to real local files before continuing.
+
+# ------------------------------------------------------------------------------
+# 18.2 Create PET coordinate file covering tumour plus normal oesophagus
+# ------------------------------------------------------------------------------
+# If this file was already created for hotspot visualisation/validation, reuse it.
+# Otherwise derive it from the combined PET JSON directory. Every tile is an input
+# candidate; tumour/normal masks are used later only as evaluation annotations.
+
+python - <<'PY'
+from pathlib import Path
+import json
+import pandas as pd
+src = Path('data/tile_embeddings_json/PET')
+out = Path('data/hotspot_validation/module1_tiles_oesophagus_all.csv')
+rows=[]
+for fp in sorted(src.glob('*.json')):
+    pid=fp.stem.replace('_tile_embeddings_pet','').replace('_tile_embeddings','')
+    for rec in json.loads(fp.read_text(encoding='utf-8')):
+        if 'coord' in rec and len(rec['coord']) == 3:
+            z,y,x=[int(v) for v in rec['coord']]
+            rows.append({'patient_id':pid,'z':z,'y':y,'x':x,'score':1.0})
+df=pd.DataFrame(rows).drop_duplicates(['patient_id','z','y','x'])
+if df.empty: raise SystemExit('No combined oesophageal PET tile coordinates found.')
+out.parent.mkdir(parents=True, exist_ok=True); df.to_csv(out,index=False)
+print(f'[OK] {len(df)} B4 PET coordinates for {df.patient_id.nunique()} patients -> {out}')
+PY
+
+# ------------------------------------------------------------------------------
+# 18.3 Preprocess quantitative PET regions into CONCH-compatible pseudo-RGB images
+# ------------------------------------------------------------------------------
+# Default PET pseudo-RGB encoding:
+#   red channel   = axial plane through PET tile centre
+#   green channel = coronal plane through PET tile centre
+#   blue channel  = sagittal plane through PET tile centre
+#
+# Each plane is cropped to 33x33 PET voxels, clipped using declared physical
+# SUVbw bounds [0,15], linearly scaled, and resized to 224x224 pixels. Do not
+# tune SUV clipping using held-out test folds.
+
+python scripts/b4/preprocess_pet_for_conch.py \
+  --pet_volume_manifest data/b4/pet_volume_manifest.csv \
+  --tile_coords_csv data/hotspot_validation/module1_tiles_oesophagus_all.csv \
+  --out_dir data/b4/pet_conch_rgb \
+  --out_manifest_csv data/b4/pet_conch_rgb_manifest.csv \
+  --patch_size_voxels 33 --image_size 224 \
+  --suv_clip_min 0.0 --suv_clip_max 15.0 \
+  --volume_axis_order zyx
+
+cat data/b4/pet_conch_preprocessing_parameters.json
+head -n 5 data/b4/pet_conch_rgb_manifest.csv
+
+# ------------------------------------------------------------------------------
+# 18.4 Install official CONCH locally and provide authorised weights
+# ------------------------------------------------------------------------------
+# The repository intentionally does not bundle CONCH source or weights.
+# Obtain authorised checkpoint access from the official CONCH release, then:
+#
+# git clone https://github.com/mahmoodlab/CONCH.git external/CONCH
+# pip install -e external/CONCH
+# export CONCH_CKPT=/PATH/TO/CONCH/checkpoints/conch/pytorch_model.bin
+#
+# PET and H&E MUST be encoded using the same flags below. Projected normalised
+# contrastive features are recommended for B4 shared-anchor analysis.
+
+export CONCH_CKPT=/PATH/TO/CONCH/checkpoints/conch/pytorch_model.bin
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/pet_conch_rgb_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/PET_CONCH \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast --normalize --batch_size 32 --device "$DEVICE"
+
+python scripts/b4/extract_conch_embeddings.py \
+  --manifest_csv data/b4/hne_image_manifest.csv \
+  --out_json_dir data/tile_embeddings_json/HNE_CONCH \
+  --checkpoint_path "$CONCH_CKPT" \
+  --proj_contrast --normalize --batch_size 32 --device "$DEVICE"
+
+# The following metadata files must agree in proj_contrast and normalize mode:
+cat data/tile_embeddings_json/PET_CONCH/conch_embedding_extraction_metadata.json
+cat data/tile_embeddings_json/HNE_CONCH/conch_embedding_extraction_metadata.json
+
+# ------------------------------------------------------------------------------
+# 18.5 Configure and train B4a/B4b independently per outer fold
+# ------------------------------------------------------------------------------
+# Review and amend these explicit configs before the final run:
+#   configs/b4/distillation_b4a_conch_anchor.yaml
+#   configs/b4/distillation_b4b_conch_distilled.yaml
+#
+# Default B4a: d_conch_in=512, d_latent=32, adapter hidden=256, 250 epochs.
+# Default B4b: compact student d_model=32, 1000 epochs, original PET embeddings.
+# B4a latent dimension is intentionally 32 so B4b representation distillation
+# is dimensionally aligned with the compact PET student.
+
+cat configs/b4/distillation_b4a_conch_anchor.yaml
+cat configs/b4/distillation_b4b_conch_distilled.yaml
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b4a_config configs/b4/distillation_b4a_conch_anchor.yaml \
+  --b4b_config configs/b4/distillation_b4b_conch_distilled.yaml \
+  --out_dir configs/cv --results_root results/cv
+
+for FOLD in 1 2 3 4 5; do
+  echo "[RUN] B4a fold ${FOLD}: train-fold CONCH-anchored PET adapter"
+  python scripts/b4/train_b4a_conch_anchor.py --config "configs/cv/b4a_fold_${FOLD}.yaml"
+  echo "[RUN] B4b fold ${FOLD}: compact PET student distilled from B4a"
+  python scripts/b4/train_b4b_distilled_student.py --config "configs/cv/b4b_fold_${FOLD}.yaml"
+done
+
+# Required B4 outputs per fold:
+# results/cv/fold_<FOLD>/B4a/
+#   b4a_pet_conch_adapter.pt
+#   b4a_training_history.csv
+#   b4a_training_patients.csv
+#   b4a_metadata.json
+#   embeddings/B4a_hotspot.npz
+#   embeddings/B4a_global.npz
+# results/cv/fold_<FOLD>/B4b/
+#   student_pet_only.pt
+#   b4b_student_training_history.csv
+#   b4b_training_patients.csv
+#   b4b_metadata.json
+#   embeddings/B4b_hotspot.npz
+#   embeddings/B4b_global.npz
+
+# ------------------------------------------------------------------------------
+# 18.6 Audit train-only fitting for B4a and B4b
+# ------------------------------------------------------------------------------
+
+python - <<'PY'
+import pandas as pd
+for fold in range(1,6):
+    cv=pd.read_csv(f'data/splits/cv5_seed0/fold_{fold}.csv')
+    test=set(cv.loc[cv.split=='test','patient_id'].astype(str))
+    for method, fname in [('B4a','b4a_training_patients.csv'),('B4b','b4b_training_patients.csv')]:
+        trained=set(pd.read_csv(f'results/cv/fold_{fold}/{method}/{fname}')['patient_id'].astype(str))
+        leaked=test & trained
+        assert not leaked, f'{method} fold {fold} test leakage: {sorted(leaked)}'
+        print(f'[OK] {method} fold {fold}: no held-out test patients fitted')
+PY
+
+# ------------------------------------------------------------------------------
+# 18.7 Compare B4a and B4b against B3, ablations and literature comparators
+# ------------------------------------------------------------------------------
+# B3 is retained as the declared reference until B4 is supported by real
+# held-out results; B4a and B4b are prospective experimental comparisons.
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B4a_hotspot=results/cv/fold_{fold}/B4a/embeddings/B4a_hotspot.npz' \
+  --method 'B4b_hotspot=results/cv/fold_{fold}/B4b/embeddings/B4b_hotspot.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'PET_radiomics=results/cv/fold_{fold}/embeddings/PET_radiomics.npz' \
+  --method 'Mahbod_ResNet50_PET_MIP=results/embeddings/Mahbod_ResNet50_PET_MIP.npz' \
+  --method 'Mahbod_DenseNet121_PET_MIP=results/embeddings/Mahbod_DenseNet121_PET_MIP.npz' \
+  --fitted_methods B3_hotspot,B4a_hotspot,B4b_hotspot,B2_hotspot,B1_hotspot,PET_radiomics \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 --reference_method B3_hotspot \
+  --min_subgroup_queries 10 --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/cv5_benchmark_b3_b4
+
+# After seeing results, an explicitly secondary comparison may set B4a or B4b
+# as --reference_method; do not revise the primary reference post hoc.
+
+# ------------------------------------------------------------------------------
+# 18.8 Export B4a/B4b hotspot validation and compare to B3
+# ------------------------------------------------------------------------------
+# B4a has its own exporter because it runs on PET-CONCH inputs. B4b uses the
+# standard compact-student exporter because its checkpoint is compatible with
+# the original PET-only student architecture.
+
+python scripts/b4/export_b4a_hotspot_validation_cv.py \
+  --checkpoint_template 'results/cv/fold_{fold}/B4a/b4a_pet_conch_adapter.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_conch_json_folder data/tile_embeddings_json/PET_CONCH \
+  --out_dir results/hotspot_validation/representations \
+  --method_name B4a --fractions 0.05,0.10,0.20,0.30 \
+  --random_repeats 100 --device "$DEVICE" --seed 0
+
+python scripts/validation/export_hotspot_validation_cv.py \
+  --model 'B4b=configs/cv/b4b_fold_{fold}.yaml::results/cv/fold_{fold}/B4b/student_pet_only.pt' \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --tile_region_csv data/hotspot_validation/tile_region_assignments.csv \
+  --pet_json_folder data/tile_embeddings_json/PET \
+  --out_dir results/hotspot_validation/representations \
+  --fractions 0.05,0.10,0.20,0.30 --random_repeats 100 \
+  --input_scope all --candidate_scope all --device "$DEVICE" --seed 0
+
+# B3 representations must already have been exported in Section 14-15 above.
+python scripts/validation/evaluate_hotspot_validation_cv.py \
+  --methods B3,B4a,B4b \
+  --representations_dir results/hotspot_validation/representations \
+  --labels_csv data/clinical_labels.csv \
+  --cv_manifest_csv data/splits/cv5_seed0/cv_manifest_long.csv \
+  --label_cols Clinical_Stage,Survival \
+  --hne_phenotypes_csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne_continuous_cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --fractions 0.05,0.10,0.20,0.30 --primary_subset_fraction 0.10 \
+  --ks 1,3,5,7,10 --reference_method B3 --min_region_tiles 2 \
+  --n_boot 2000 --n_perm 10000 --seed 0 \
+  --out_dir results/hotspot_validation/evaluation_b3_b4
+
+# Interpretation:
+#   - B4a > B3 tests benefit of CONCH-anchored PET feature transfer.
+#   - B4b approximately equal to B4a indicates compact distillation retains B4a evidence.
+#   - High-attention deletion > random deletion supports retrieval faithfulness.
+#   - Tumour > clean-normal attention enrichment supports anatomical plausibility.
+#   - Independent H&E concordance supports non-spatial pathology association.
+#   - None establishes direct microscopic or biopsy-target localisation.
+
+================================================================================
+END OF B4 EXTENSION
+================================================================================
+
+================================================================================
+TROUBLESHOOTING PATCH NOTE: CSV ENCODING AND FOLD AUDIT FILES (v0.5.2)
+================================================================================
+
+# If clinical_labels.csv was exported by Excel and contains Windows smart
+# punctuation, the patched repository reads it with an auditable fallback.
+# For final reproducibility, convert it once to UTF-8:
+python - <<'PY'
+from pathlib import Path
+from vb_agent.io_utils import convert_csv_to_utf8
+src = Path('data/clinical_labels.csv')
+backup = src.with_suffix('.csv.cp1252_backup')
+if not backup.exists():
+    backup.write_bytes(src.read_bytes())
+convert_csv_to_utf8(src, src)
+print('[OK] canonical UTF-8 clinical_labels.csv written; backup:', backup)
+PY
+
+# If the fold directory contains an audit file such as fold_balance_audit.csv,
+# the patched scripts safely ignore it and generate configs only from:
+#   fold_1.csv ... fold_5.csv
+python scripts/prepare_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b1_config configs/distillation_b1.yaml \
+  --b2_config configs/distillation_b2.yaml \
+  --b3_config configs/distillation_b3_aligned.yaml \
+  --out_dir configs/cv \
+  --results_root results/cv \
+  --seed_mode fixed
+
+python scripts/b4/prepare_b4_cv_configs.py \
+  --cv_dir data/splits/cv5_seed0 \
+  --b4a_config configs/b4/distillation_b4a_conch_anchor.yaml \
+  --b4b_config configs/b4/distillation_b4b_conch_distilled.yaml \
+  --out_dir configs/cv \
+  --results_root results/cv

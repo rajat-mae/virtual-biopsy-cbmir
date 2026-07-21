@@ -1,0 +1,168 @@
+# B3iTS v1.5.0: fixed K=3 constrained by H&E JSON labels
+
+This branch removes K-search and forces the PET prototypes to correspond to the
+three phenotype labels in the H&E JSON:
+
+1. Tumour Aggressiveness
+2. Tumour Instability
+3. Tumour Suppression
+
+Instead of asking "which K is best?", the model uses:
+
+```text
+K = number of H&E phenotype labels = 3
+```
+
+and adds a distribution loss:
+
+```text
+PET prototype mass distribution ≈ H&E phenotype label distribution
+```
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_b3its_hne_label_constrained_v150.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/implicit_b3/train_b3i_ts_hne_label_constrained.py
+python -m py_compile scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py
+```
+
+## Smoke test
+
+```bash
+export STUDY_TAG="pre_b4_fair_treatment_cv5_seed2"
+export SOURCE_MANIFEST="data/source_manifests/pet_manifest_multilabel_resolved.csv"
+export CV_MANIFEST="data/splits/pre_b4_fair_treatment_cv5_seed2_cv5/cv_manifest_long.csv"
+export HNE_DIR="data/fair_pre_b4/pre_b4_fair_treatment_cv5_seed2/tile_embeddings_json/hne"
+
+python scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1 \
+  --teacher-epochs 3 \
+  --student-epochs 3 \
+  --fixed-shape 32,32,32 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## Practical run
+
+```bash
+python scripts/implicit_b3/run_b3i_ts_hne_label_pipeline.py \
+  --study-tag "$STUDY_TAG" \
+  --source-manifest-csv "$SOURCE_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --hne-dir "$HNE_DIR" \
+  --hne-label-names "Tumour Aggressiveness,Tumour Instability,Tumour Suppression" \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --folds 1,2,3,4,5 \
+  --teacher-epochs 25 \
+  --student-epochs 35 \
+  --fixed-shape 48,48,48 \
+  --batch-size 4 \
+  --base-channels 8 \
+  --teacher-label-weight 1.0 \
+  --student-label-weight 1.0 \
+  --distill-embedding-weight 1.0 \
+  --distill-proto-weight 0.5 \
+  --student-hne-contrastive-weight 0.20 \
+  --repeat-seeds 1 \
+  --device cuda \
+  --windows-drive-map D=/mnt/d
+```
+
+## Outputs
+
+```text
+results/$STUDY_TAG/internal_cv_b3i_ts_hne_label/fold_*/
+```
+
+Key files:
+
+```text
+hne_json_label_audit.csv
+data_audit_hne_label_constrained.csv
+model_selection_fixed_hne_labels.csv
+
+checkpoints/
+  best_model.pt
+  best_student_model.pt
+  teacher_fixedK3_rep0.pt
+  student_fixedK3_rep0.pt
+
+embeddings/
+  B3iTS_HNElabel_hotspot.npz
+  B3iTS_HNElabel_global.npz
+  B3iTS3_hotspot.npz
+  B3iTS3_global.npz
+  B3iTS_hotspot.npz
+  B3iTS_global.npz
+
+hotspots/
+  b3its_hne_label_hotspot_assignments.csv
+```
+
+The hotspot CSV includes:
+
+```text
+prototype_id
+prototype_hne_label
+prototype_mass_fraction
+target_hne_label_fraction
+```
+
+## Benchmark method paths
+
+```bash
+--method 'B3iTS_HNElabel_hotspot=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hne_label/fold_{fold}/embeddings/B3iTS_HNElabel_hotspot.npz' \
+--method 'B3iTS_HNElabel_global=results/'"$STUDY_TAG"'/internal_cv_b3i_ts_hne_label/fold_{fold}/embeddings/B3iTS_HNElabel_global.npz' \
+```
+
+## Visualisation
+
+The existing B3iTS visualisation script works because the checkpoint remains
+student-compatible:
+
+```bash
+export VOL_MANIFEST="data/$STUDY_TAG/b3i/b3i_volume_manifest.csv"
+export VIS_OUT="results/$STUDY_TAG/visualisations/B3iTS_HNElabel_painted_hotspots_vs_pet"
+
+for FOLD in 1 2 3 4 5; do
+  python scripts/visualisation/plot_b3its_painted_hotspots_with_pet.py \
+    --volume_manifest_csv "$VOL_MANIFEST" \
+    --cv_manifest_csv "$CV_MANIFEST" \
+    --checkpoint_pt "results/$STUDY_TAG/internal_cv_b3i_ts_hne_label/fold_$FOLD/checkpoints/best_student_model.pt" \
+    --fold "$FOLD" \
+    --split test \
+    --out_dir "$VIS_OUT/fold_$FOLD" \
+    --tumour_label 1 \
+    --mask_axis_order zyx \
+    --max_voxels 20000 \
+    --sampling_mode top_pet \
+    --save_npz
+done
+```
+
+## Why this should reduce prototype collapse
+
+The previous model could use only one dominant PET prototype if that helped
+contrastive alignment. This fixed-label branch penalises that behaviour because
+the PET prototype mass distribution is explicitly constrained to match the
+patient-specific H&E label distribution.
+
+If a patient has H&E labels distributed across the three phenotypes, the PET
+student is penalised when all tumour voxels collapse into prototype 0.

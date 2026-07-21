@@ -1,0 +1,64 @@
+================================================================================
+PATCH v0.9.8: FIX MATPLOTLIB LEGEND ERROR IN HOTSPOT PLOTTER
+================================================================================
+
+ERROR
+-----
+TypeError:
+A single argument passed to legend() must be a list of labels, but found an Artist in there.
+
+CAUSE
+-----
+The plotter currently calls:
+
+  fig.legend([Patch(...), ...], ...)
+
+Matplotlib treats one positional argument to legend() as labels, not handles.
+The correct call is:
+
+  handles = [Patch(...), ...]
+  fig.legend(handles=handles, ...)
+
+================================================================================
+1. INSTALL PATCHER
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+set -euo pipefail
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_fix_plotter_legend_v098.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+python scripts/patches/fix_plotter_legend_v098.py
+
+python -m py_compile scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py
+
+================================================================================
+2. RERUN YOUR PLOT COMMAND
+================================================================================
+
+python scripts/visualisation/plot_b1_b2_b3_saved_hotspot_phenotype_maps.py   --hotspot_labels_csv "$HOTSPOT_LABELS_CSV"   --pet_json_folder "$PET_JSON_FOLDER"   --source_pet_manifest_csv "$VISUAL_PET_MANIFEST"   --out_dir "$FIXED_OUT_DIR"   --methods B1,B2,B3   --top_k 30   --tile_size 5   --coord_mode start   --pet_mask_mode threshold   --lesion_threshold 0.05   --volume_axis_order xyz   --windows_drive_map D=/mnt/d   --duplicate_patient_policy skip
+
+================================================================================
+3. VERIFY
+================================================================================
+
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+import os
+
+out = Path(os.environ["FIXED_OUT_DIR"])
+fig = pd.read_csv(out / "legacy_native_hotspot_figure_audit.csv")
+print(fig[["patient_id", "status", "n_topk_label_rows", "n_unique_hotspot_voxels_painted"]].head(20).to_string(index=False))
+assert (fig["status"] == "plotted").any()
+assert (fig["n_unique_hotspot_voxels_painted"] > 0).any()
+print("\n[OK] Plotting completed and coloured hotspot voxels were painted.")
+PY
+
+================================================================================
+END
+================================================================================

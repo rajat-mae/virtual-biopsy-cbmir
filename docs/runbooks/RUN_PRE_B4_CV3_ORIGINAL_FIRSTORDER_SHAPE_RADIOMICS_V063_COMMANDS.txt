@@ -1,0 +1,233 @@
+================================================================================
+PATCH V0.6.3: RESTRICT PET RADIOMICS TO ORIGINAL FIRST-ORDER + SHAPE ONLY
+Cumulative with source-provenance ROI validation and lesion-priority overlap handling
+Three-fold protocol using existing grouped Clinical_Stage
+Repository: ~/projects/vb_b4
+================================================================================
+
+WHY THIS CHANGE IS REQUIRED
+---------------------------
+The failed radiomics process crashed during GLCM texture-matrix calculation.
+In PyRadiomics, "Original" identifies the unfiltered image type, while GLCM,
+GLRLM and GLSZM are feature classes that can still be calculated from that
+Original image. Therefore simply retaining keys beginning with "original_" does
+not remove texture computation.
+
+This patch defines a new PET-adapted classical comparator:
+
+    PET_Original_FirstOrder_Shape
+
+Included:
+    image type: Original only
+    feature classes: firstorder, shape only
+
+Explicitly excluded:
+    glcm, glrlm, glszm, gldm, ngtdm
+    Wavelet, LoG and all other derived image filters
+
+The comparator is renamed because it is not the same feature set as the earlier
+texture-inclusive PET_radiomics attempt.
+
+IMPORTANT SCIENTIFIC BOUNDARY
+-----------------------------
+This restriction resolves the texture-matrix memory failure but does not remove
+the need to document PET quantitative units and preprocessing. The included YAML
+retains the existing SUVbw convention; use it only when the PET volumes are
+appropriately expressed and documented.
+
+================================================================================
+1. INSTALL THE CUMULATIVE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_original_firstorder_shape_radiomics_patch_v063.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  scripts/baselines/extract_pet_radiomics.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/run_pre_b4_main.py --help \
+  | grep -E 'radiomics-feature-protocol|resume-from-external|roi-assignment-mode|n-splits'
+
+================================================================================
+2. TEST ONLY FOLD-1 ORIGINAL FIRST-ORDER + SHAPE RADIOMICS
+================================================================================
+
+# Your long model training has already completed up to the radiomics failure.
+# First test the replacement comparator alone without deleting any results.
+
+conda activate vb_radiomics
+cd "$HOME/projects/vb_b4"
+export PYTHONPATH="$PWD/src"
+
+mkdir -p results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1
+
+python scripts/baselines/extract_pet_radiomics.py \
+  --manifest_csv data/pre_b4_common_cohort_cv3_seed0/pet_manifest_label1_common.csv \
+  --splits_csv data/splits/pre_b4_common_cohort_cv3_seed0_cv3/fold_1.csv \
+  --fit_split train \
+  --params_yaml configs/baselines/pet_radiomics_original_firstorder_shape_suvbw.yaml \
+  --feature_protocol original_firstorder_shape \
+  --audit_csv results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1/PET_Original_FirstOrder_Shape_test.extraction_audit.csv \
+  --out_npz results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1/PET_Original_FirstOrder_Shape_test.npz
+
+python - <<'PY'
+import numpy as np
+import pandas as pd
+
+npz = "results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1/PET_Original_FirstOrder_Shape_test.npz"
+obj = np.load(npz, allow_pickle=True)
+features = [str(x) for x in obj["feature_names"].tolist()]
+forbidden = [f for f in features if any(x in f for x in ["_glcm_", "_glrlm_", "_glszm_", "_gldm_", "_ngtdm_"])]
+assert not forbidden, f"Texture features still present: {forbidden}"
+assert all(f.startswith("original_firstorder_") or f.startswith("original_shape_") for f in features)
+print("[OK] Patients:", len(obj["pids"]))
+print("[OK] Feature count:", len(features))
+print("[OK] Original first-order features:", sum(f.startswith("original_firstorder_") for f in features))
+print("[OK] Original shape features:", sum(f.startswith("original_shape_") for f in features))
+print("[OK] No texture features present.")
+
+audit = pd.read_csv(
+    "results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1/"
+    "PET_Original_FirstOrder_Shape_test.extraction_audit.csv"
+)
+print("\nExtraction status:")
+print(audit["status"].value_counts(dropna=False).to_string())
+PY
+
+conda deactivate
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+================================================================================
+3. RESUME THE CURRENT FAILED PIPELINE WITHOUT RETRAINING B1/B2/B3
+================================================================================
+
+# Use this command when the prior final run already produced:
+#   results/pre_b4_common_cohort_cv3_seed0/internal_cv/fold_*/embeddings/*.npz
+#   results/pre_b4_common_cohort_cv3_seed0/internal_cv/B3_alignment_split_audit.csv
+#
+# Do NOT include --reset-results in a resume command.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --radiomics-feature-protocol original_firstorder_shape \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --resume-from-external-baselines
+
+================================================================================
+4. FULL CLEAN RERUN COMMAND, ONLY IF RESUME PREREQUISITES ARE MISSING
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --roi-assignment-mode source_provenance \
+  --min-region-tiles 2 \
+  --exclude-roi-ineligible-before-split \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --radiomics-feature-protocol original_firstorder_shape \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+5. NEW RADIOMICS OUTPUTS
+================================================================================
+
+results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_1/
+    PET_Original_FirstOrder_Shape.npz
+    PET_Original_FirstOrder_Shape.preprocessing.json
+    PET_Original_FirstOrder_Shape.extraction_audit.csv
+
+results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_2/
+    PET_Original_FirstOrder_Shape.npz
+    PET_Original_FirstOrder_Shape.preprocessing.json
+    PET_Original_FirstOrder_Shape.extraction_audit.csv
+
+results/pre_b4_common_cohort_cv3_seed0/external_baselines/fold_3/
+    PET_Original_FirstOrder_Shape.npz
+    PET_Original_FirstOrder_Shape.preprocessing.json
+    PET_Original_FirstOrder_Shape.extraction_audit.csv
+
+The benchmark output will use the method label:
+
+    PET_Original_FirstOrder_Shape
+
+It will not reuse or report any incomplete prior PET_radiomics output.
+
+================================================================================
+6. METHODS REPORTING WORDING
+================================================================================
+
+"To provide a classical PET-derived comparator while avoiding unstable
+high-dimensional texture-matrix construction, radiomic retrieval features were
+restricted to the unfiltered Original PET image type and the first-order and
+shape feature classes. Texture feature classes, including GLCM, GLRLM, GLSZM,
+GLDM and NGTDM, and derived filtered image types were excluded. Feature
+standardisation was fitted within each training/gallery partition only and
+applied unchanged to held-out queries."
+
+================================================================================
+END OF PATCH V0.6.3 GUIDE
+================================================================================

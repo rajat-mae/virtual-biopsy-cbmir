@@ -1,0 +1,23 @@
+{
+  "cv_dir": "/home/rajat/projects/vb_b4/data/splits/pre_b4_fair_treatment_cv5_seed2_cv5",
+  "seed_mode": "fixed",
+  "generated_configs": [
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b1_fold_1.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b1_fold_2.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b1_fold_3.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b1_fold_4.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b1_fold_5.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b2_fold_1.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b2_fold_2.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b2_fold_3.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b2_fold_4.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b2_fold_5.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b3_fold_1.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b3_fold_2.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b3_fold_3.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b3_fold_4.yaml",
+    "/home/rajat/projects/vb_b4/configs/pre_b4_fair_treatment_cv5_seed2/cv/b3_fold_5.yaml"
+  ],
+  "instruction": "Run scripts/run_distillation_config.py once per generated YAML; do not tune on the held-out test split.",
+  "B3_guardrail": "B3 fits its PET--H&E projection heads on the training patients named in each fold manifest only and freezes them before pseudo-label generation or held-out evaluation."
+}

@@ -1,0 +1,860 @@
+================================================================================
+PRE-B4 EXTERNAL-BASELINE COMPARISON RUNBOOK
+LOCKED FIVE-FOLD B1 / B2 / B3 VERSUS PET-ADAPTED LITERATURE/EXTERNAL BASELINES
+Current repository: ~/projects/vb_b4
+Current environment: Conda environment vb_b4
+Locked internal cohort: 94 patients
+Purpose: Compare the completed B1/B2/B3 experiment against PET-adapted
+         literature/external retrieval baselines BEFORE training B4a/B4b.
+================================================================================
+
+SCIENTIFIC AND REPRODUCIBILITY RULES
+------------------------------------
+1. This runbook DOES NOT retrain B1, B2 or B3. It reuses the valid, existing:
+     results/cv/fold_<fold>/embeddings/B1_hotspot.npz
+     results/cv/fold_<fold>/embeddings/B1_global.npz
+     results/cv/fold_<fold>/embeddings/B2_hotspot.npz
+     results/cv/fold_<fold>/embeddings/B2_global.npz
+     results/cv/fold_<fold>/embeddings/B3_hotspot.npz
+     results/cv/fold_<fold>/embeddings/B3_global.npz
+
+2. This runbook DOES NOT regenerate the cross-validation manifests. It reuses:
+     data/splits/cv5_seed0/cv_manifest_long.csv
+     data/splits/cv5_seed0/fold_1.csv ... fold_5.csv
+
+3. All baseline methods must cover the identical locked training-gallery and
+   held-out test-query patients in every fold. DO NOT use --allow_common_subset
+   for the principal comparison.
+
+4. B3_hotspot remains the predeclared reference method. This avoids changing the
+   preferred method after reviewing B4 or external-baseline results.
+
+5. Baseline types in this runbook:
+   A. Immediately runnable PET-adapted baselines:
+      - PET radiomics: fold-specific because missing-value imputation and
+        standardisation are fitted using training/gallery patients only.
+      - PET-MIP ResNet50 and DenseNet121: frozen 2-D feature extractors applied
+        to a declared PET rendering protocol; computed once for all patients.
+      - Optional PET-MIP ViT-B/16 and DINOv2 ViT-S/14: additional frozen
+        representation controls if desired.
+   B. Optional official external-repository exports:
+      - Denner-style radiology foundation-model CBMIR exports.
+      - Mahbod-style foundation-model exports.
+      - RadiomicsRetrieval image/radiomics database exports.
+      These are imported only after you have executed the relevant upstream
+      implementation locally and generated real patient embeddings.
+
+6. PET-adapted external baselines are domain-transfer comparisons. They should
+   not be described as exact reproductions of studies evaluated on non-PET or
+   different disease datasets.
+
+7. PyRadiomics is optional and is intentionally run in a SEPARATE Conda
+   environment. Do not add PyRadiomics to the validated main vb_b4 environment.
+
+8. B4a/B4b are NOT included here. Complete and archive this comparison before
+   moving to B4 training.
+
+================================================================================
+SECTION 0. ENTER THE CURRENT REPOSITORY AND SET OUTPUT LOCATIONS
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export REPO="$HOME/projects/vb_b4"
+export DEVICE="cpu"
+
+# Source of truth for the completed internal experiment.
+export CV_DIR="data/splits/cv5_seed0"
+export CV_MANIFEST_CSV="${CV_DIR}/cv_manifest_long.csv"
+export LABELS_CSV="data/clinical_labels.csv"
+export INTERNAL_ROOT="results/cv"
+
+# All new PET-adapted baseline embeddings are written here.
+export EXT_ROOT="results/external_baselines_cv5_94_pre_b4"
+
+# All new comparative evaluation tables are written here.
+export EXT_BENCHMARK_DIR="results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4"
+
+# Archive location for inputs, audit tables and outputs.
+export EXT_ARCHIVE_DIR="run_archive/pre_b4_external_baselines_cv5_94"
+
+mkdir -p \
+  "$EXT_ROOT/frozen" \
+  "$EXT_ROOT/fold_1" "$EXT_ROOT/fold_2" "$EXT_ROOT/fold_3" \
+  "$EXT_ROOT/fold_4" "$EXT_ROOT/fold_5" \
+  "$EXT_ROOT/external_imports" \
+  "$EXT_ROOT/logs" \
+  data/baselines \
+  "$EXT_ARCHIVE_DIR"
+
+echo "[INFO] Repository:            $REPO"
+echo "[INFO] CV manifest:           $CV_MANIFEST_CSV"
+echo "[INFO] Existing internal root: $INTERNAL_ROOT"
+echo "[INFO] New baseline root:      $EXT_ROOT"
+echo "[INFO] Benchmark output:       $EXT_BENCHMARK_DIR"
+
+================================================================================
+SECTION 1. VERIFY ENVIRONMENT AND THE LOCKED 94-PATIENT CV DESIGN
+================================================================================
+
+echo "CONDA_PREFIX=${CONDA_PREFIX:-<unset>}"
+echo "VIRTUAL_ENV=${VIRTUAL_ENV:-<unset>}"
+which python
+
+python - <<'PY'
+import sys
+import numpy
+import pandas
+import torch
+import nibabel
+import torchvision
+print("[OK] Python:", sys.executable)
+print("[OK] NumPy:", numpy.__version__)
+print("[OK] pandas:", pandas.__version__)
+print("[OK] torch:", torch.__version__)
+print("[OK] nibabel and torchvision available")
+print("[OK] CUDA available:", torch.cuda.is_available())
+PY
+
+python scripts/diagnose_runtime_environment.py
+
+# Verify the locked split only; do not regenerate it.
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+cv_path = Path("data/splits/cv5_seed0/cv_manifest_long.csv")
+assert cv_path.exists(), f"Missing locked manifest: {cv_path}"
+
+cv = pd.read_csv(cv_path)
+cv["patient_id"] = cv["patient_id"].astype(str)
+assert set(["patient_id", "fold", "split"]).issubset(cv.columns)
+assert sorted(cv["fold"].unique().tolist()) == [1, 2, 3, 4, 5]
+assert cv["patient_id"].nunique() == 94, (
+    f"Expected locked 94-patient cohort; observed {cv['patient_id'].nunique()}."
+)
+
+counts = cv.groupby(["fold", "split"]).size().unstack(fill_value=0).sort_index()
+print("\n[INFO] Locked fold counts:")
+print(counts.to_string())
+
+expected = {
+    1: {"train": 67, "val": 8, "test": 19},
+    2: {"train": 67, "val": 8, "test": 19},
+    3: {"train": 67, "val": 8, "test": 19},
+    4: {"train": 67, "val": 8, "test": 19},
+    5: {"train": 68, "val": 8, "test": 18},
+}
+for fold, partitions in expected.items():
+    for split, n in partitions.items():
+        assert int(counts.loc[fold, split]) == n, (
+            f"Unexpected {split} count in fold {fold}: "
+            f"{counts.loc[fold, split]} rather than {n}"
+        )
+
+test_counts = cv.loc[cv["split"] == "test"].groupby("patient_id").size()
+assert len(test_counts) == 94 and (test_counts == 1).all()
+print("\n[OK] Current locked 94-patient five-fold design verified.")
+PY
+
+================================================================================
+SECTION 2. REQUIRE VALID EXISTING B1/B2/B3 EMBEDDINGS BEFORE BASELINES
+================================================================================
+
+# The completed B1/B2/B3 outputs must remain unchanged. This audit verifies that
+# all six internal representations cover the fold-specific gallery/test patients.
+
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+methods = [
+    "B1_hotspot", "B1_global",
+    "B2_hotspot", "B2_global",
+    "B3_hotspot", "B3_global",
+]
+
+rows = []
+for fold in range(1, 6):
+    train_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "train"), "patient_id"].astype(str))
+    test_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "test"), "patient_id"].astype(str))
+
+    for method in methods:
+        path = Path(f"results/cv/fold_{fold}/embeddings/{method}.npz")
+        assert path.exists(), f"Missing completed internal embedding file: {path}"
+        obj = np.load(path, allow_pickle=True)
+        assert "pids" in obj.files and "embeddings" in obj.files, f"Invalid common NPZ: {path}"
+        ids = set(str(x) for x in obj["pids"].tolist())
+        status = "complete" if train_ids <= ids and test_ids <= ids else "incomplete"
+        rows.append({
+            "fold": fold,
+            "method": method,
+            "status": status,
+            "n_embeddings": len(ids),
+            "matched_train": len(train_ids & ids),
+            "required_train": len(train_ids),
+            "matched_test": len(test_ids & ids),
+            "required_test": len(test_ids),
+            "missing_train_ids": ";".join(sorted(train_ids - ids)),
+            "missing_test_ids": ";".join(sorted(test_ids - ids)),
+        })
+
+audit = pd.DataFrame(rows)
+audit.to_csv("results/external_baselines_cv5_94_pre_b4/internal_embedding_coverage_audit.csv", index=False)
+print(audit[[
+    "fold", "method", "status", "n_embeddings",
+    "matched_train", "required_train", "matched_test", "required_test"
+]].to_string(index=False))
+
+assert (audit["status"] == "complete").all(), (
+    "B1/B2/B3 internal outputs are incomplete. Stop before external-baseline comparison."
+)
+print("\n[OK] Existing B1/B2/B3 embeddings have complete locked-fold coverage.")
+PY
+
+# Archive copies of the already completed internal benchmark outputs if present.
+mkdir -p "$EXT_ARCHIVE_DIR/internal_completed_results"
+for d in \
+  results/cv5_benchmark_B1_B2_B3 \
+  results/cv5_benchmark_B3_internal \
+  results/cv5_benchmark; do
+  if [ -d "$d" ]; then
+    mkdir -p "$EXT_ARCHIVE_DIR/internal_completed_results/$(basename "$d")"
+    cp -r "$d"/* "$EXT_ARCHIVE_DIR/internal_completed_results/$(basename "$d")/" 2>/dev/null || true
+  fi
+done
+
+================================================================================
+SECTION 3. REQUIRED PET BASELINE INPUT FORMAT
+================================================================================
+
+# PET radiomics and PET-MIP baselines require a PET/lesion-mask manifest.
+#
+# Required file:
+#   data/pet_manifest.csv
+#
+# Required columns:
+#   patient_id,pet_path,mask_path
+#
+# Example:
+# patient_id,pet_path,mask_path
+# PAH025,data/pet_suvbw/PAH025_PET.nii.gz,data/masks/lesion/PAH025_lesion.nii.gz
+# PAH030,data/pet_suvbw/PAH030_PET.nii.gz,data/masks/lesion/PAH030_lesion.nii.gz
+#
+# Requirements:
+#   - patient_id must match the IDs in the locked CV manifest.
+#   - PET should have a declared quantitative convention, preferably SUVbw.
+#   - Lesion masks must be aligned to PET voxel space.
+#   - Use the same lesion definition for every PET baseline.
+#   - For PET-MIP baselines, a missing mask causes the full PET volume to be
+#     rendered; therefore, the principal comparison requires all masks present.
+
+# If you do not yet have data/pet_manifest.csv, copy the template and edit it:
+# cp examples/data/pet_manifest_template.csv data/pet_manifest.csv
+# nano data/pet_manifest.csv
+
+# Create a filtered baseline manifest containing only the locked 94 patients.
+python - <<'PY'
+from pathlib import Path
+import pandas as pd
+
+source = Path("data/pet_manifest.csv")
+assert source.exists(), (
+    "Missing data/pet_manifest.csv. Create it with columns "
+    "patient_id,pet_path,mask_path before running PET baselines."
+)
+manifest = pd.read_csv(source, encoding_errors="replace")
+required = {"patient_id", "pet_path", "mask_path"}
+assert required.issubset(manifest.columns), f"pet_manifest.csv must contain {sorted(required)}"
+
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+locked_ids = set(cv["patient_id"].astype(str))
+manifest["patient_id"] = manifest["patient_id"].astype(str)
+manifest = manifest[manifest["patient_id"].isin(locked_ids)].drop_duplicates("patient_id").copy()
+
+missing = sorted(locked_ids - set(manifest["patient_id"]))
+assert not missing, f"PET manifest missing locked patients: {missing[:20]}"
+
+file_problems = []
+for _, row in manifest.iterrows():
+    if not Path(str(row["pet_path"])).exists():
+        file_problems.append(f"{row['patient_id']}: missing PET {row['pet_path']}")
+    if not Path(str(row["mask_path"])).exists():
+        file_problems.append(f"{row['patient_id']}: missing lesion mask {row['mask_path']}")
+assert not file_problems, "\n".join(file_problems[:30])
+
+out = Path("data/baselines/pet_manifest_cv5_94.csv")
+out.parent.mkdir(parents=True, exist_ok=True)
+manifest.sort_values("patient_id").to_csv(out, index=False)
+print(f"[OK] Wrote locked PET baseline manifest: {out}; patients={len(manifest)}")
+PY
+
+head -n 5 data/baselines/pet_manifest_cv5_94.csv
+
+================================================================================
+SECTION 4. DIRECTLY RUNNABLE FROZEN PET-MIP FEATURE BASELINES
+================================================================================
+
+# SCIENTIFIC ROLE:
+# The repository adapts common 2-D retrieval feature-extractor families to PET:
+# each lesion-focused 3-D PET volume is converted into a three-channel image:
+#   channel 1 = axial maximum-intensity projection
+#   channel 2 = coronal maximum-intensity projection
+#   channel 3 = sagittal maximum-intensity projection
+# after ROI-based p1--p99 robust scaling.
+#
+# These are frozen, fold-independent PET-adapted transfer baselines. They do not
+# use clinical labels or fold-specific fitting and can therefore be computed once.
+# Report them as PET-MIP adaptations, not as exact original-paper reproductions.
+
+mkdir -p "$EXT_ROOT/frozen"
+
+# Mahbod-style CNN backbone comparisons adapted to PET MIP triptychs.
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+  --model resnet50 \
+  --out_npz "$EXT_ROOT/frozen/MahbodStyle_ResNet50_PET_MIP.npz" \
+  --device "$DEVICE" \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_resnet50.log"
+
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+  --model densenet121 \
+  --out_npz "$EXT_ROOT/frozen/MahbodStyle_DenseNet121_PET_MIP.npz" \
+  --device "$DEVICE" \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_densenet121.log"
+
+# Optional additional frozen controls supported by the current repository.
+# Keep these exploratory unless they were prespecified for the larger cohort.
+python scripts/baselines/extract_pet_mip_backbone.py \
+  --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+  --model vit_b_16 \
+  --out_npz "$EXT_ROOT/frozen/Torchvision_ViT_B16_PET_MIP.npz" \
+  --device "$DEVICE" \
+  2>&1 | tee "$EXT_ROOT/logs/pet_mip_vit_b16.log"
+
+# DINOv2 downloads the published model via torch.hub at first use. Run only if
+# Internet access is available locally and you want this additional comparator.
+# python scripts/baselines/extract_pet_mip_backbone.py \
+#   --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+#   --model dinov2_vits14 \
+#   --out_npz "$EXT_ROOT/frozen/DINOv2_ViTS14_PET_MIP.npz" \
+#   --device "$DEVICE" \
+#   2>&1 | tee "$EXT_ROOT/logs/pet_mip_dinov2_vits14.log"
+
+# Check frozen baseline patient count.
+python - <<'PY'
+from pathlib import Path
+import os
+import numpy as np
+
+root = Path(os.environ["EXT_ROOT"]) / "frozen"
+for path in sorted(root.glob("*.npz")):
+    obj = np.load(path, allow_pickle=True)
+    print(f"[OK] {path.name}: patients={len(obj['pids'])}, dim={obj['embeddings'].shape[1]}")
+PY
+
+================================================================================
+SECTION 5. FOLD-SPECIFIC PET RADIOMICS BASELINE IN A SEPARATE CONDA ENVIRONMENT
+================================================================================
+
+# SCIENTIFIC ROLE:
+# PET radiomics is a classical lesion-level quantitative comparator. Its
+# feature imputation and standardisation are fitted on the fold's training
+# gallery only, so a separate PET_radiomics.npz must be generated per fold.
+#
+# INSTALLATION RULE:
+# PyRadiomics is optional and must not destabilise the validated vb_b4
+# environment. Run this section in a separate Conda environment.
+
+# Leave the main environment temporarily.
+conda deactivate
+
+# Create the environment only once; if it already exists, activate it directly.
+conda create -n vb_radiomics python=3.10 pip -y
+conda activate vb_radiomics
+
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install \
+  'numpy==1.26.4' \
+  'pandas>=2.0,<3' \
+  'scipy>=1.10,<2' \
+  'PyYAML>=6.0' \
+  'SimpleITK>=2.3'
+
+python -m pip install --no-build-isolation 'pyradiomics==3.0.1'
+
+python - <<'PY'
+import radiomics
+import numpy
+print("[OK] PyRadiomics:", radiomics.__version__)
+print("[OK] NumPy:", numpy.__version__)
+PY
+
+# Return to the repository path explicitly; the repository does not need to be
+# installed in this optional environment because PYTHONPATH exposes io_utils.
+cd "$HOME/projects/vb_b4"
+export REPO="$HOME/projects/vb_b4"
+export EXT_ROOT="results/external_baselines_cv5_94_pre_b4"
+
+# Review declared PET radiomics settings before generating final values.
+cat configs/baselines/pet_radiomics_suvbw_example.yaml
+
+# IMPORTANT:
+# Confirm that the settings in this YAML are suitable for your PET data before
+# final reporting. The bundled example assumes SUVbw PET, original images,
+# 2-mm isotropic resampling and a declared 0.25-SUV discretisation bin width.
+
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "$EXT_ROOT/fold_${FOLD}"
+
+  PYTHONPATH="$REPO/src" python "$REPO/scripts/baselines/extract_pet_radiomics.py" \
+    --manifest_csv "$REPO/data/baselines/pet_manifest_cv5_94.csv" \
+    --splits_csv "$REPO/data/splits/cv5_seed0/fold_${FOLD}.csv" \
+    --fit_split train \
+    --params_yaml "$REPO/configs/baselines/pet_radiomics_suvbw_example.yaml" \
+    --out_npz "$REPO/$EXT_ROOT/fold_${FOLD}/PET_radiomics.npz" \
+    2>&1 | tee "$REPO/$EXT_ROOT/logs/pet_radiomics_fold_${FOLD}.log"
+done
+
+# Confirm the fold-specific radiomics outputs and their preprocessing audit files.
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+
+root = Path("results/external_baselines_cv5_94_pre_b4")
+for fold in range(1, 6):
+    npz = root / f"fold_{fold}" / "PET_radiomics.npz"
+    audit = npz.with_suffix(".preprocessing.json")
+    assert npz.exists(), f"Missing: {npz}"
+    assert audit.exists(), f"Missing preprocessing audit: {audit}"
+    obj = np.load(npz, allow_pickle=True)
+    print(f"[OK] fold {fold}: PET radiomics patients={len(obj['pids'])}, features={obj['embeddings'].shape[1]}")
+PY
+
+# Leave the optional radiomics environment and return to the validated main env.
+conda deactivate
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+================================================================================
+SECTION 6. OPTIONAL OFFICIAL EXTERNAL-REPOSITORY EXPORTS
+================================================================================
+
+# Run this section only for external methods you are able to execute locally.
+# Do not add a method to the benchmark command unless its NPZ exists and passes
+# the identical-patient coverage audit in Section 7.
+
+# Clone upstream repositories into external/ without vendoring them into this repo.
+# This command requires Internet access.
+# bash scripts/baselines/install_external_repos.sh external
+
+# ---------------------------------------------------------------------------
+# 6.1 Frozen Denner-style radiology foundation-model export adapted to PET
+# ---------------------------------------------------------------------------
+# After running the upstream model on the SAME declared PET rendering protocol,
+# export one patient vector per file:
+#   external_outputs/denner_model/PAH025.npy
+#   external_outputs/denner_model/PAH030.npy
+#   ...
+#
+# For a frozen extractor applied identically to all PET images, import once:
+# mkdir -p external_outputs/denner_model
+# python scripts/baselines/import_embeddings.py \
+#   --embedding_dir external_outputs/denner_model \
+#   --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+#   --out_npz "$EXT_ROOT/frozen/Denner_FM_PET_export.npz"
+
+# ---------------------------------------------------------------------------
+# 6.2 Frozen Mahbod-style foundation-model export adapted to PET
+# ---------------------------------------------------------------------------
+# After running an upstream frozen model and exporting <patient_id>.npy files:
+# mkdir -p external_outputs/mahbod_foundation_model
+# python scripts/baselines/import_embeddings.py \
+#   --embedding_dir external_outputs/mahbod_foundation_model \
+#   --manifest_csv data/baselines/pet_manifest_cv5_94.csv \
+#   --out_npz "$EXT_ROOT/frozen/Mahbod_FM_PET_export.npz"
+
+# ---------------------------------------------------------------------------
+# 6.3 RadiomicsRetrieval locally adapted to PET
+# ---------------------------------------------------------------------------
+# If the upstream workflow performs any cohort-fitted preprocessing, normalisation,
+# adaptation or training, it must be executed independently per fold using only
+# that fold's training patients for fitting. The resulting representation must
+# then contain vectors for each fold's required training gallery and test queries.
+#
+# Example expected output from upstream execution:
+#   external_outputs/RadiomicsRetrieval/fold_1/db/img_embeddings/*.npy
+#   ...
+#
+# for FOLD in 1 2 3 4 5; do
+#   python scripts/baselines/import_radiomicsretrieval_db.py \
+#     --db_dir "external_outputs/RadiomicsRetrieval/fold_${FOLD}/db" \
+#     --mode img \
+#     --out_npz "$EXT_ROOT/fold_${FOLD}/RadiomicsRetrieval_img.npz"
+#
+#   python scripts/baselines/import_radiomicsretrieval_db.py \
+#     --db_dir "external_outputs/RadiomicsRetrieval/fold_${FOLD}/db" \
+#     --mode radiomics \
+#     --out_npz "$EXT_ROOT/fold_${FOLD}/RadiomicsRetrieval_rad.npz"
+# done
+#
+# If RadiomicsRetrieval is run strictly as a frozen feature extractor with no
+# cohort-fitted operation, a single frozen NPZ is permissible only if this is
+# fully documented and patient coverage is complete.
+
+================================================================================
+SECTION 7. STRICT COVERAGE AUDIT FOR THE DIRECTLY RUNNABLE COMPARISON
+================================================================================
+
+# The direct principal external-baseline comparison includes:
+#   - Completed B1/B2/B3 hotspot/global outputs.
+#   - Fold-specific PET radiomics.
+#   - Frozen PET-MIP ResNet50 and DenseNet121.
+#   - Optional frozen PET-MIP ViT-B/16 generated in Section 4.
+#
+# All methods must provide each fold's train gallery and test queries.
+
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+
+methods = {
+    "B3_hotspot": "results/cv/fold_{fold}/embeddings/B3_hotspot.npz",
+    "B3_global": "results/cv/fold_{fold}/embeddings/B3_global.npz",
+    "B2_hotspot": "results/cv/fold_{fold}/embeddings/B2_hotspot.npz",
+    "B2_global": "results/cv/fold_{fold}/embeddings/B2_global.npz",
+    "B1_hotspot": "results/cv/fold_{fold}/embeddings/B1_hotspot.npz",
+    "B1_global": "results/cv/fold_{fold}/embeddings/B1_global.npz",
+    "PET_radiomics": "results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics.npz",
+    "MahbodStyle_ResNet50_PET_MIP": "results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP.npz",
+    "MahbodStyle_DenseNet121_PET_MIP": "results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP.npz",
+}
+
+# Automatically add ViT only if it was generated.
+vit = Path("results/external_baselines_cv5_94_pre_b4/frozen/Torchvision_ViT_B16_PET_MIP.npz")
+if vit.exists():
+    methods["Torchvision_ViT_B16_PET_MIP"] = str(vit)
+
+rows = []
+for fold in range(1, 6):
+    train_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "train"), "patient_id"].astype(str))
+    test_ids = set(cv.loc[(cv.fold == fold) & (cv.split == "test"), "patient_id"].astype(str))
+    for name, template in methods.items():
+        path = Path(template.format(fold=fold))
+        assert path.exists(), f"Missing required method embedding file: {path}"
+        obj = np.load(path, allow_pickle=True)
+        assert "pids" in obj.files and "embeddings" in obj.files, f"Invalid common NPZ: {path}"
+        ids = set(str(x) for x in obj["pids"].tolist())
+        missing_train = sorted(train_ids - ids)
+        missing_test = sorted(test_ids - ids)
+        status = "complete" if not missing_train and not missing_test else "incomplete"
+        rows.append({
+            "fold": fold,
+            "method": name,
+            "path": str(path),
+            "status": status,
+            "n_embeddings": len(ids),
+            "matched_train": len(train_ids & ids),
+            "required_train": len(train_ids),
+            "matched_test": len(test_ids & ids),
+            "required_test": len(test_ids),
+            "missing_train_ids": ";".join(missing_train),
+            "missing_test_ids": ";".join(missing_test),
+        })
+
+audit = pd.DataFrame(rows)
+out = Path("results/external_baselines_cv5_94_pre_b4/direct_comparison_coverage_audit.csv")
+audit.to_csv(out, index=False)
+print(audit[[
+    "fold", "method", "status", "n_embeddings",
+    "matched_train", "required_train", "matched_test", "required_test"
+]].to_string(index=False))
+
+bad = audit[audit["status"] != "complete"]
+assert bad.empty, (
+    "At least one direct baseline has incomplete fold coverage. Do not run the "
+    "principal benchmark or use --allow_common_subset. Correct the missing output."
+)
+print("\n[OK] All directly runnable internal/external methods have complete locked-fold coverage.")
+print("[OK] Saved:", out)
+PY
+
+================================================================================
+SECTION 8. RUN THE PRIMARY DIRECT EXTERNAL-BASELINE COMPARISON
+================================================================================
+
+# This command includes methods generated directly by the current repository:
+# completed B1/B2/B3, fold-controlled PET radiomics and frozen PET-MIP CNN
+# comparators. The optional ViT method is included below only if you generated it.
+
+rm -rf "$EXT_BENCHMARK_DIR"
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B2_global=results/cv/fold_{fold}/embeddings/B2_global.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'B1_global=results/cv/fold_{fold}/embeddings/B1_global.npz' \
+  --method 'PET_radiomics=results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics.npz' \
+  --method 'MahbodStyle_ResNet50_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP.npz' \
+  --method 'MahbodStyle_DenseNet121_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP.npz' \
+  --fitted_methods B3_hotspot,B3_global,B2_hotspot,B2_global,B1_hotspot,B1_global,PET_radiomics \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST_CSV" \
+  --label_cols Clinical_Stage,Survival \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 1,3,5,7,10 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir "$EXT_BENCHMARK_DIR" \
+  2>&1 | tee "$EXT_ROOT/logs/benchmark_direct_external.log"
+
+# OPTIONAL: rerun into a separate directory with frozen ViT-B/16 only if that
+# NPZ was generated in Section 4 and passed the coverage audit.
+# python scripts/benchmark_retrieval_cv.py \
+#   --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+#   --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+#   --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+#   --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+#   --method 'PET_radiomics=results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics.npz' \
+#   --method 'MahbodStyle_ResNet50_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP.npz' \
+#   --method 'MahbodStyle_DenseNet121_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP.npz' \
+#   --method 'Torchvision_ViT_B16_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/Torchvision_ViT_B16_PET_MIP.npz' \
+#   --fitted_methods B3_hotspot,B3_global,B2_hotspot,B1_hotspot,PET_radiomics \
+#   --labels_csv "$LABELS_CSV" --cv_manifest_csv "$CV_MANIFEST_CSV" \
+#   --label_cols Clinical_Stage,Survival --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+#   --ks 1,3,5,7,10 --reference_method B3_hotspot --min_subgroup_queries 10 \
+#   --n_boot 2000 --n_perm 10000 --seed 0 \
+#   --out_dir results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4_WITH_VIT
+
+================================================================================
+SECTION 9. OPTIONAL EXPANDED BENCHMARK AFTER OFFICIAL EXTERNAL EXPORTS EXIST
+================================================================================
+
+# Run this only after Section 6 outputs exist and have been audited for complete
+# coverage. The examples below assume:
+#   - Denner_FM_PET_export.npz is frozen and fold-independent.
+#   - Mahbod_FM_PET_export.npz is frozen and fold-independent.
+#   - RadiomicsRetrieval_img.npz is locally fitted/adapted independently per fold.
+
+# First audit optional external outputs. Uncomment methods that exist.
+# python - <<'PY'
+# from pathlib import Path
+# import numpy as np
+# import pandas as pd
+#
+# cv = pd.read_csv("data/splits/cv5_seed0/cv_manifest_long.csv")
+# methods = {
+#     "Denner_FM_PET_export": "results/external_baselines_cv5_94_pre_b4/frozen/Denner_FM_PET_export.npz",
+#     "Mahbod_FM_PET_export": "results/external_baselines_cv5_94_pre_b4/frozen/Mahbod_FM_PET_export.npz",
+#     "RadiomicsRetrieval_img": "results/external_baselines_cv5_94_pre_b4/fold_{fold}/RadiomicsRetrieval_img.npz",
+# }
+# rows = []
+# for fold in range(1, 6):
+#     train = set(cv.loc[(cv.fold == fold) & (cv.split == "train"), "patient_id"].astype(str))
+#     test = set(cv.loc[(cv.fold == fold) & (cv.split == "test"), "patient_id"].astype(str))
+#     for method, template in methods.items():
+#         path = Path(template.format(fold=fold))
+#         assert path.exists(), f"Missing {method}: {path}"
+#         x = np.load(path, allow_pickle=True)
+#         ids = set(str(v) for v in x["pids"].tolist())
+#         rows.append({
+#             "fold": fold, "method": method, "n_embeddings": len(ids),
+#             "missing_train": len(train - ids), "missing_test": len(test - ids),
+#         })
+# audit = pd.DataFrame(rows)
+# print(audit.to_string(index=False))
+# assert ((audit["missing_train"] == 0) & (audit["missing_test"] == 0)).all()
+# audit.to_csv("results/external_baselines_cv5_94_pre_b4/optional_external_coverage_audit.csv", index=False)
+# print("[OK] Optional external-method coverage complete.")
+# PY
+
+# Then run the expanded benchmark.
+# python scripts/benchmark_retrieval_cv.py \
+#   --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+#   --method 'B3_global=results/cv/fold_{fold}/embeddings/B3_global.npz' \
+#   --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+#   --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+#   --method 'PET_radiomics=results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics.npz' \
+#   --method 'MahbodStyle_ResNet50_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP.npz' \
+#   --method 'MahbodStyle_DenseNet121_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP.npz' \
+#   --method 'Denner_FM_PET_export=results/external_baselines_cv5_94_pre_b4/frozen/Denner_FM_PET_export.npz' \
+#   --method 'Mahbod_FM_PET_export=results/external_baselines_cv5_94_pre_b4/frozen/Mahbod_FM_PET_export.npz' \
+#   --method 'RadiomicsRetrieval_img=results/external_baselines_cv5_94_pre_b4/fold_{fold}/RadiomicsRetrieval_img.npz' \
+#   --fitted_methods B3_hotspot,B3_global,B2_hotspot,B1_hotspot,PET_radiomics,RadiomicsRetrieval_img \
+#   --labels_csv "$LABELS_CSV" --cv_manifest_csv "$CV_MANIFEST_CSV" \
+#   --label_cols Clinical_Stage,Survival --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+#   --ks 1,3,5,7,10 --reference_method B3_hotspot --min_subgroup_queries 10 \
+#   --n_boot 2000 --n_perm 10000 --seed 0 \
+#   --out_dir results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4_EXPANDED
+
+================================================================================
+SECTION 10. REVIEW RESULT TABLES AND PRESERVE INTERPRETATION BOUNDARIES
+================================================================================
+
+# Inspect the primary direct comparison.
+python - <<'PY'
+from pathlib import Path
+import os
+import pandas as pd
+
+out = Path(os.environ["EXT_BENCHMARK_DIR"])
+for name in [
+    "cv_metrics_summary.csv",
+    "cv_pairwise_significance.csv",
+    "subgroup_metrics_summary.csv",
+    "method_coverage_by_fold.csv",
+    "label_query_eligibility_by_fold.csv",
+]:
+    path = out / name
+    assert path.exists(), f"Missing benchmark output: {path}"
+    print("[OK]", path)
+
+metrics = pd.read_csv(out / "cv_metrics_summary.csv")
+stats = pd.read_csv(out / "cv_pairwise_significance.csv")
+
+print("\n=== Primary Clinical_Stage metrics at k=5 ===")
+subset = metrics[
+    (metrics["label_col"] == "Clinical_Stage") &
+    (metrics["k"] == 5) &
+    (metrics["metric"].isin(["mAP", "nDCG", "MRR", "Precision", "Recall", "HitRate", "mMV"]))
+]
+print(subset.to_string(index=False))
+
+print("\n=== Clinical_Stage B3_hotspot-minus-comparator paired tests at k=5 ===")
+sig = stats[
+    (stats["label_col"] == "Clinical_Stage") &
+    (stats["k"] == 5) &
+    (stats["metric"].isin(["mAP", "nDCG", "MRR", "Precision", "Recall", "HitRate", "mMV"]))
+]
+print(sig.to_string(index=False))
+
+print("\n=== Survival metrics at k=5 (secondary/exploratory) ===")
+surv = metrics[
+    (metrics["label_col"] == "Survival") &
+    (metrics["k"] == 5) &
+    (metrics["metric"].isin(["mAP", "nDCG", "MRR"]))
+]
+print(surv.to_string(index=False))
+PY
+
+# Interpretation boundaries:
+#   - Clinical_Stage mAP@5 and nDCG@5 are appropriate primary descriptive
+#     endpoints for the existing internal study.
+#   - Survival retrieval remains secondary/exploratory because prior B1/B2/B3
+#     results did not show a B3 hotspot advantage for this endpoint.
+#   - External PET-MIP methods are PET-adapted frozen transfer controls.
+#   - PET radiomics is a leakage-controlled handcrafted-feature comparator.
+#   - Do not claim external superiority unless paired testing supports it and the
+#     comparison is confirmed in the planned larger cohort.
+#   - Do not interpret retrieval superiority as proof of biologically validated
+#     hotspots; the separate hotspot-validation analyses are still required.
+
+================================================================================
+SECTION 11. OPTIONAL FOCUSED OUTPUT FOR LARGER-COHORT ANALYSIS PLANNING
+================================================================================
+
+# This optional run limits the displayed comparison to the main target label and
+# k=5. Because the current cohort has already been examined, do not reinterpret
+# this as a prospectively pre-specified confirmatory test. Use it only to define
+# and lock the planned larger-cohort primary endpoint.
+
+python scripts/benchmark_retrieval_cv.py \
+  --method 'B3_hotspot=results/cv/fold_{fold}/embeddings/B3_hotspot.npz' \
+  --method 'B2_hotspot=results/cv/fold_{fold}/embeddings/B2_hotspot.npz' \
+  --method 'B1_hotspot=results/cv/fold_{fold}/embeddings/B1_hotspot.npz' \
+  --method 'PET_radiomics=results/external_baselines_cv5_94_pre_b4/fold_{fold}/PET_radiomics.npz' \
+  --method 'MahbodStyle_ResNet50_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_ResNet50_PET_MIP.npz' \
+  --method 'MahbodStyle_DenseNet121_PET_MIP=results/external_baselines_cv5_94_pre_b4/frozen/MahbodStyle_DenseNet121_PET_MIP.npz' \
+  --fitted_methods B3_hotspot,B2_hotspot,B1_hotspot,PET_radiomics \
+  --labels_csv "$LABELS_CSV" \
+  --cv_manifest_csv "$CV_MANIFEST_CSV" \
+  --label_cols Clinical_Stage \
+  --subgroup_cols Sex,Clinical_Stage,Treatment_Group \
+  --ks 5 \
+  --reference_method B3_hotspot \
+  --min_subgroup_queries 10 \
+  --n_boot 2000 \
+  --n_perm 10000 \
+  --seed 0 \
+  --out_dir results/cv5_benchmark_EXTERNAL_PRE_B4_FOCUSED_FOR_LARGER_COHORT_PLAN
+
+================================================================================
+SECTION 12. ARCHIVE THE PRE-B4 EXTERNAL-BASELINE EXPERIMENT
+================================================================================
+
+mkdir -p "$EXT_ARCHIVE_DIR/baseline_embeddings"
+mkdir -p "$EXT_ARCHIVE_DIR/baseline_benchmark"
+mkdir -p "$EXT_ARCHIVE_DIR/manifests_and_configs"
+
+cp data/baselines/pet_manifest_cv5_94.csv "$EXT_ARCHIVE_DIR/manifests_and_configs/"
+cp configs/baselines/pet_radiomics_suvbw_example.yaml "$EXT_ARCHIVE_DIR/manifests_and_configs/"
+cp data/splits/cv5_seed0/cv_manifest_long.csv "$EXT_ARCHIVE_DIR/manifests_and_configs/"
+cp data/splits/cv5_seed0/fold_*.csv "$EXT_ARCHIVE_DIR/manifests_and_configs/" 2>/dev/null || true
+
+cp -r "$EXT_ROOT/frozen" "$EXT_ARCHIVE_DIR/baseline_embeddings/" 2>/dev/null || true
+for FOLD in 1 2 3 4 5; do
+  mkdir -p "$EXT_ARCHIVE_DIR/baseline_embeddings/fold_${FOLD}"
+  cp "$EXT_ROOT/fold_${FOLD}"/*.npz "$EXT_ARCHIVE_DIR/baseline_embeddings/fold_${FOLD}/" 2>/dev/null || true
+  cp "$EXT_ROOT/fold_${FOLD}"/*.json "$EXT_ARCHIVE_DIR/baseline_embeddings/fold_${FOLD}/" 2>/dev/null || true
+done
+
+cp -r "$EXT_BENCHMARK_DIR"/* "$EXT_ARCHIVE_DIR/baseline_benchmark/" 2>/dev/null || true
+cp "$EXT_ROOT"/*.csv "$EXT_ARCHIVE_DIR/" 2>/dev/null || true
+cp "$EXT_ROOT/logs"/*.log "$EXT_ARCHIVE_DIR/" 2>/dev/null || true
+
+conda list --explicit > "$EXT_ARCHIVE_DIR/vb_b4_conda_environment_explicit.txt"
+
+# Radiomics environment record, if it exists.
+if conda env list | grep -q 'vb_radiomics'; then
+  conda list -n vb_radiomics --explicit > "$EXT_ARCHIVE_DIR/vb_radiomics_conda_environment_explicit.txt"
+fi
+
+tar -czf pre_b4_external_baselines_cv5_94_results_metadata.tar.gz "$EXT_ARCHIVE_DIR"
+sha256sum pre_b4_external_baselines_cv5_94_results_metadata.tar.gz \
+  | tee pre_b4_external_baselines_cv5_94_results_metadata.tar.gz.sha256
+
+echo "[OK] Archived pre-B4 baseline results and protocol metadata."
+
+================================================================================
+SECTION 13. WHAT MAY BE REPORTED AFTER THIS WORKFLOW
+================================================================================
+
+# Directly reportable outputs:
+#   results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4/cv_metrics_summary.csv
+#   results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4/cv_pairwise_significance.csv
+#   results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4/subgroup_metrics_summary.csv
+#   results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4/method_coverage_by_fold.csv
+#   results/cv5_benchmark_B1_B2_B3_EXTERNAL_PRE_B4/label_query_eligibility_by_fold.csv
+#
+# Appropriate statement if supported by results:
+#   "B3 hotspot embeddings were compared against internal ablations, a
+#    leakage-controlled PET radiomics baseline and frozen PET-MIP CNN feature
+#    comparators using identical patient-level five-fold query/gallery splits."
+#
+# Statements that require caution:
+#   - External models were adapted to PET rendering and do not constitute exact
+#     reproductions of results from their original datasets.
+#   - Any unadjusted advantage must be interpreted in light of FDR correction
+#     and confirmed in the planned larger cohort.
+#   - These retrieval comparisons do not validate the biological meaning of
+#     attention hotspots; that requires the separate hotspot-validity workflow.
+#
+# Next step only after archiving this experiment:
+#   Train and compare B4a/B4b using the separate B4 runbook, retaining B3_hotspot
+#   as the declared comparator/reference.
+
+================================================================================
+END OF PRE-B4 EXTERNAL-BASELINE COMPARISON RUNBOOK
+================================================================================

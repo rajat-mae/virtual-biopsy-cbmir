@@ -1,0 +1,3 @@
+patient_id,Clinical_Stage,Survival,Sex,Treatment_Group
+SOG001,III,Alive_with_disease,Female,CXRT
+SOG002,III,Deceased_with_disease,Male,Chemotherapy

@@ -1,0 +1,69 @@
+import pandas as pd, numpy as np, matplotlib.pyplot as plt
+from pathlib import Path
+
+df = pd.read_csv("/mnt/data/metrics_summary_mean_std.csv")
+df.columns = [c.strip() for c in df.columns]
+label_col = "label_col" if "label_col" in df.columns else "label_type"
+
+metric_cols = [m for m in ["Accuracy@k_mean","mMV@k_mean","mAP@k_mean"] if m in df.columns]
+methods = list(dict.fromkeys(df["method"]))
+ks = sorted(df["k"].unique())
+labels = list(dict.fromkeys(df[label_col]))
+
+col_tuples = [(lab, met) for lab in labels for met in metric_cols]
+
+mat = np.full((len(methods), len(col_tuples), len(ks)), np.nan, dtype=float)
+for i,m in enumerate(methods):
+    for j,(lab,met) in enumerate(col_tuples):
+        for t,k in enumerate(ks):
+            sub = df[(df["method"]==m) & (df[label_col]==lab) & (df["k"]==k)]
+            if len(sub)==1:
+                mat[i,j,t] = float(sub.iloc[0][met])
+
+fig_w = 3.2 * len(col_tuples) + 1.8   # extra width for colorbar
+fig_h = 0.9 * len(methods) + 2.2
+fig, axes = plt.subplots(
+    nrows=len(methods),
+    ncols=len(col_tuples),
+    figsize=(fig_w, fig_h),
+    sharex=True,
+    sharey=True
+)
+
+# Leave space on the right for colorbar (no overlap)
+plt.subplots_adjust(left=0.12, right=0.88, top=0.88, bottom=0.12, wspace=0.08, hspace=0.25)
+
+im = None
+for j,(lab,met) in enumerate(col_tuples):
+    for i,m in enumerate(methods):
+        ax = axes[i,j]
+        vals = mat[i,j,:][None,:]
+        im = ax.imshow(vals, aspect="auto", vmin=0, vmax=1)
+        for t,k in enumerate(ks):
+            v = mat[i,j,t]
+            if np.isfinite(v):
+                ax.text(t, 0, f"{v:.2f}", ha="center", va="center", fontsize=10)
+        ax.set_yticks([])
+        ax.set_xticks(range(len(ks)))
+        ax.set_xticklabels([str(k) for k in ks], fontsize=12)
+        if i==0:
+            title = met.replace("_mean","").replace("@k_mean","@k")
+            ax.set_title(f"{lab}\n{title}", fontsize=14, pad=10)
+
+for i,m in enumerate(methods):
+    axes[i,0].set_ylabel(m, fontsize=13, rotation=0, labelpad=70, va="center")
+
+# Dedicated colorbar axis to the far right
+cax = fig.add_axes([0.90, 0.20, 0.015, 0.60])  # [left, bottom, width, height]
+cbar = fig.colorbar(im, cax=cax)
+cbar.ax.tick_params(labelsize=12)
+cbar.set_label("Mean score", fontsize=13)
+
+fig.suptitle("Retrieval performance summary (shared k-axis)", fontsize=18, y=0.97)
+
+out = "/mnt/data/retrieval_metrics_one_figure_shared_k_no_topkacc_v2.png"
+plt.savefig(out, dpi=250)
+plt.show()
+
+out
+#########################################################################################

@@ -1,0 +1,129 @@
+================================================================================
+CLEAN TABLE FIGURES FOR PER-FOLD INTERNAL + EXTERNAL COMPARISON V0.7.4
+Active method family: B1/B2/B3; external methods retained as comparators
+================================================================================
+
+1. Copy the standalone script into the current repo
+----------------------------------------------------
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+mkdir -p scripts/visualisation
+
+cp "/mnt/c/Users/uqrvashi/Downloads/draw_internal_external_per_fold_table_v074.py" \
+   scripts/visualisation/draw_internal_external_per_fold_table.py
+
+chmod +x scripts/visualisation/draw_internal_external_per_fold_table.py
+
+python -m py_compile scripts/visualisation/draw_internal_external_per_fold_table.py
+
+2. Draw tables for the completed current CV3 study
+---------------------------------------------------
+
+export STUDY_TAG="pre_b4_common_cohort_cv3_seed0"
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export TABLE_DIR="results/$STUDY_TAG/figures/internal_external_per_fold_tables"
+
+python scripts/visualisation/draw_internal_external_per_fold_table.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$TABLE_DIR" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+3. Outputs
+----------
+
+results/$STUDY_TAG/figures/internal_external_per_fold_tables/
+  tables_figure/
+      table_Clinical_Stage_mAP_5.png/.pdf
+      table_Clinical_Stage_nDCG_5.png/.pdf
+      table_Clinical_Stage_mMV_5.png/.pdf
+      table_Survival_mAP_5.png/.pdf
+      table_Survival_nDCG_5.png/.pdf
+      table_Survival_mMV_5.png/.pdf
+
+  tables_csv/
+      Matching clean CSV tables.
+
+  table_fold_coverage_audit.csv
+      Confirms that each displayed method uses the same folds and held-out
+      query n as B3 hotspot.
+
+  table_figure_manifest.csv
+  table_plotting_protocol.json
+
+4. Table format
+---------------
+
+The default table converts metric values to percentages and displays one
+decimal point:
+
+    0.356 -> 35.6
+
+Each column header includes held-out query size:
+
+    Fold 1
+    (n=...)
+
+The final column displays:
+
+    Mean ± SD
+
+where SD is the descriptive between-fold standard deviation.
+
+B3 hotspot is visually highlighted as the proposed reference representation.
+Internal and external comparator rows are separated.
+
+5. Draw only the primary mAP@5 tables
+-------------------------------------
+
+python scripts/visualisation/draw_internal_external_per_fold_table.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$TABLE_DIR/primary_mAP5_only" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5 \
+  --reference_method B3_hotspot
+
+6. Use raw metric scale rather than percentage, if needed
+---------------------------------------------------------
+
+# This displays 0.4 instead of 35.6, still with one decimal point.
+python scripts/visualisation/draw_internal_external_per_fold_table.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$TABLE_DIR/raw_metric_scale" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot \
+  --raw_values
+
+7. Increased-cohort run
+-----------------------
+
+# Use only after the increased-cohort benchmark has completed:
+# export STUDY_TAG="pre_b4_increased_cohort_cv5_seed0"
+# or:
+# export STUDY_TAG="pre_b4_increased_cohort_cv3_seed0"
+
+export BENCHMARK_DIR="results/$STUDY_TAG/benchmark_internal_external"
+export TABLE_DIR="results/$STUDY_TAG/figures/internal_external_per_fold_tables"
+
+python scripts/visualisation/draw_internal_external_per_fold_table.py \
+  --benchmark_dir "$BENCHMARK_DIR" \
+  --out_dir "$TABLE_DIR" \
+  --internal_methods B1_global,B1_hotspot,B2_global,B2_hotspot,B3_global,B3_hotspot \
+  --external_methods PET_Original_FirstOrder_Shape,MahbodStyle_ResNet50_PET_MIP,MahbodStyle_DenseNet121_PET_MIP,Torchvision_ViT_B16_PET_MIP \
+  --labels Clinical_Stage,Survival \
+  --metrics mAP@5,nDCG@5,mMV@5 \
+  --reference_method B3_hotspot
+
+================================================================================
+END OF TABLE FIGURE RUNBOOK V0.7.4
+================================================================================

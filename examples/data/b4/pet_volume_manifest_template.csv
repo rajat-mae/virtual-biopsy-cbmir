@@ -1,0 +1,3 @@
+patient_id,pet_volume_path
+SOG001,data/pet_suvbw/SOG001_pet.npy
+SOG002,data/pet_suvbw/SOG002_pet.npy

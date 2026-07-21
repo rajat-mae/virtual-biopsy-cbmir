@@ -1,0 +1,12 @@
+include README.md
+include CHANGELOG.md
+include VALIDATION.md
+include LICENSE-NOTICE.md
+include requirements.txt
+recursive-include configs *.yaml
+recursive-include docs *.md *.txt
+recursive-include scripts *.py *.sh
+recursive-include examples *.csv *.json *.sh
+recursive-include .github *.yml *.yaml
+recursive-include external *.md .gitkeep
+recursive-include results .gitkeep

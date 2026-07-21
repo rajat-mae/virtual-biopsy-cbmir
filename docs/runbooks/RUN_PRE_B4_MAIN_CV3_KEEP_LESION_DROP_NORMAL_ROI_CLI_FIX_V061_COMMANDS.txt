@@ -1,0 +1,161 @@
+================================================================================
+PATCH V0.6.1: FIX ROI MANIFEST CLI out_csv/output_csv INTERFACE MISMATCH
+THREE-FOLD PRE-B4 PIPELINE WITH LESION-PRIORITY OVERLAP HANDLING
+Repository: ~/projects/vb_b4
+Environment: conda environment vb_b4
+================================================================================
+
+ERROR FIXED
+-----------
+Observed error:
+
+    TypeError: build_tile_region_manifest() got an unexpected keyword argument 'out_csv'
+
+Cause:
+    scripts/validation/prepare_hotspot_roi_manifest.py calls
+    vb_agent.hotspot_validation_cli.prepare_roi_main().
+
+    The CLI accepted:
+        --out_csv
+
+    but forwarded vars(args) into build_tile_region_manifest(), whose function
+    parameter is:
+        output_csv
+
+    The keyword mismatch causes the workflow to stop before ROI assignment.
+
+Patch behaviour:
+    - accepts both --out_csv and --output_csv;
+    - stores the parsed path as output_csv;
+    - explicitly forwards output_csv=... to build_tile_region_manifest();
+    - keeps all v0.6.0 lesion-priority overlap handling unchanged.
+
+================================================================================
+1. INSTALL THE CUMULATIVE PATCH
+================================================================================
+
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+export PATCH_ZIP="/mnt/c/Users/uqrvashi/Downloads/vb_b4_pre_b4_main_keep_lesion_drop_normal_roi_cli_fix_patch_v061.zip"
+
+unzip -oq "$PATCH_ZIP" -d "$HOME/projects/vb_b4"
+
+chmod +x scripts/run_pre_b4_main.py scripts/prepare_multilabel_pet_inputs.py
+
+python -m py_compile \
+  scripts/run_pre_b4_main.py \
+  scripts/prepare_multilabel_pet_inputs.py \
+  src/vb_agent/hotspot_validation_cli.py
+
+python scripts/validation/prepare_hotspot_roi_manifest.py --help \
+  | grep -E 'out_csv|output_csv|mask_axis_order'
+
+================================================================================
+2. OPTIONAL: TEST ONLY THE PREVIOUSLY FAILED ROI-ASSIGNMENT STEP
+================================================================================
+
+# This command uses the files already produced before the failure. It validates
+# that the TypeError is corrected before restarting the single-entry smoke run.
+
+python scripts/validation/prepare_hotspot_roi_manifest.py \
+  --mask_manifest_csv data/pre_b4_common_cohort_cv3_seed0/mask_manifest_label1_label2_common.csv \
+  --pet_json_folder data/tile_embeddings_json/PET_oesophagus_all_pre_b4_common_cohort_cv3_seed0 \
+  --out_csv data/pre_b4_common_cohort_cv3_seed0/tile_region_assignments_broad_roi_cli_fix_test.csv \
+  --tile_size 5,5,5 \
+  --coord_mode center \
+  --min_overlap 0.50 \
+  --boundary_dilation_voxels 2 \
+  --mask_axis_order xyz
+
+head -n 5 data/pre_b4_common_cohort_cv3_seed0/tile_region_assignments_broad_roi_cli_fix_test.csv
+
+================================================================================
+3. RESTART THE CLEAN CV3 SMOKE TEST
+================================================================================
+
+# The single-entry pipeline stopped before fold creation and training.
+# Rerun it cleanly after installing the patch. Clinical_Stage already contains
+# the grouped stage categories I/II, III and IV.
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --seed 0 \
+  --smoke-only \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+4. REVIEW ROI ELIGIBILITY AFTER THE FIX
+================================================================================
+
+cat data/pre_b4_common_cohort_cv3_seed0/pet_embedding_merge_conflict_handling_summary.json
+
+column -s, -t \
+  < data/pre_b4_common_cohort_cv3_seed0/hotspot_localisation_region_eligibility.csv \
+  | less -S
+
+find results/pre_b4_common_cohort_cv3_seed0/smoke_internal_cv/fold_1 \
+  -name "student_pet_only.pt" -print
+
+# If the smoke test now stops because a patient has too few tumour or clean
+# normal tiles, that is a genuine ROI eligibility issue rather than the fixed
+# CLI keyword mismatch.
+
+================================================================================
+5. RUN THE COMPLETE CV3 PRE-B4 ANALYSIS AFTER SMOKE TEST SUCCESS
+================================================================================
+
+python scripts/run_pre_b4_main.py \
+  --study-tag pre_b4_common_cohort_cv3_seed0 \
+  --source-manifest-csv data/source_manifests/pet_manifest_multilabel_resolved.csv \
+  --clinical-csv data/clinical_labels.csv \
+  --module1-csv data/module1_tiles_common.csv \
+  --pet-retrieval-dir data/tile_embeddings_json/PET \
+  --pet-normal-dir data/tile_embeddings_json/PET_normal \
+  --hne-dir data/tile_embeddings_json/hne \
+  --hne-phenotypes-csv data/hotspot_validation/hne_validation_phenotypes.csv \
+  --hne-continuous-cols tumour_cell_fraction,stromal_fraction,lymphocyte_density,necrosis_fraction \
+  --tumour-label 1 \
+  --normal-label 2 \
+  --windows-drive-map D=/mnt/d \
+  --overlap-conflict-policy keep_lesion_drop_normal \
+  --overlap-conflict-tolerance 1e-4 \
+  --device cpu \
+  --n-splits 3 \
+  --stratify-cols Clinical_Stage \
+  --audit-cols Clinical_Stage,Survival,Sex,Treatment_Group \
+  --label-cols Clinical_Stage,Survival \
+  --subgroup-cols Sex,Clinical_Stage,Treatment_Group \
+  --final-epochs 1000 \
+  --alignment-epochs 250 \
+  --radiomics-python "$HOME/anaconda3/envs/vb_radiomics/bin/python" \
+  --seed 0 \
+  --n-boot 2000 \
+  --n-perm 10000 \
+  --visualise-b3 \
+  --reset-results \
+  --confirm-reset DELETE_PREVIOUS_RESULTS
+
+================================================================================
+END OF PATCH V0.6.1 GUIDE
+================================================================================

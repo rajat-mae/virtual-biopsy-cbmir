@@ -1,0 +1,76 @@
+# DINOv2 PET feature exporter v2.0.1 patch
+
+Fixes:
+
+```text
+size mismatch for backbone.pos_embed:
+checkpoint [1, 1370, 768]
+current    [1, 577, 768]
+```
+
+Reason:
+
+```text
+1370 = 1 + 37*37 -> DINOv2 native img_size = 37*14 = 518
+577  = 1 + 24*24 -> model was incorrectly built with img_size = 336
+```
+
+The notebook uses:
+
+```text
+base_resize = 336
+backbone_native_img_size = 518
+```
+
+So the model must be constructed with native image size 518, while the input
+transform can still resize PET triplets to 336.
+
+## Install
+
+```bash
+conda activate vb_b4
+cd "$HOME/projects/vb_b4"
+
+unzip -oq /mnt/c/Users/uqrvashi/Downloads/vb_b4_dinov2_exporter_pos_embed_fix_v201.zip \
+  -d "$HOME/projects/vb_b4"
+
+python -m py_compile scripts/dinov2_rad/export_dinov2_pet_feature_cache.py
+```
+
+## Rerun in dinov2_rad
+
+```bash
+conda activate dinov2_rad
+cd "$HOME/projects/vb_b4"
+
+python scripts/dinov2_rad/export_dinov2_pet_feature_cache.py \
+  --volume-manifest-csv "$VOL_MANIFEST" \
+  --cv-manifest-csv "$CV_MANIFEST" \
+  --out-dir "data/${STUDY_TAG}/dinov2_pet_feature_cache" \
+  --checkpoint-pt "$DINO_CKPT" \
+  --dinov2-repo-dir "$DINO_REPO" \
+  --backbone-name dinov2_vitb14_reg \
+  --base-resize 336 \
+  --backbone-native-img-size auto \
+  --bag-size 8 \
+  --eval-chunk-size 4 \
+  --clip-percentiles 1,99 \
+  --min-nonzero-pixels-per-slice 16 \
+  --bbox-margin 4 \
+  --tumour-label 1 \
+  --mask-axis-order zyx \
+  --device cuda \
+  --use-amp
+```
+
+You should see:
+
+```text
+[OK] inferred DINOv2 native image size from checkpoint: 518
+```
+
+Equivalent manual override:
+
+```bash
+--backbone-native-img-size 518
+```
