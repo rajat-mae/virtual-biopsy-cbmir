@@ -1,4 +1,4 @@
-# Virtual Biopsy CBMIR 
+# Virtual Biopsy CBMIR
 
 **Pathology-informed, attention-guided PET retrieval with PET-only inference**
 
@@ -158,7 +158,7 @@ The explicit workflow can run on CPU. B3iTS-HVox is configured for CUDA in the s
 
 ## Required local data
 
-Clinical data, medical images, embeddings, masks, checkpoints, and experiment outputs are not distributed with this repository.
+Private clinical data, medical images, embeddings, masks, checkpoints, and experiment outputs are not distributed with this repository.
 
 | Input | Example path | Purpose |
 |---|---|---|
@@ -584,7 +584,77 @@ Generated outputs are intentionally ignored by Git.
 
 ---
 
+## Reproducibility
 
+For every final experiment:
+
+1. Use patient-level splits and prevent overlap across train, validation, and test sets.
+2. Fit alignment, clustering, preprocessing, and cohort-dependent baselines using training data only.
+3. Archive resolved configurations, software versions, random seeds, fold manifests, and method coverage.
+4. Report point estimates together with confidence intervals and fold variability.
+5. Use paired per-query tests for pre-specified comparisons.
+6. Separate held-out validation from descriptive analyses that include training or validation cases.
+7. Describe PET-adapted external methods as transfer comparators rather than exact reproductions of their original-domain studies.
+8. Do not interpret patient-level H&E resemblance as spatial histological concordance.
+
+### Suggested pre-run checks
+
+```bash
+python scripts/diagnose_runtime_environment.py
+pytest -q
+```
+
+### Suggested pre-publication checks
+
+```bash
+git status --short
+git diff --cached --name-only
+git check-ignore -v data/clinical_labels_all.csv
+git check-ignore -v results/example/checkpoints/model.pt
+```
+
+---
+
+## Data governance
+
+The repository-level `.gitignore` is intentionally conservative and excludes:
+
+- clinical tables and patient manifests;
+- PET, CT, mask, and histopathology images;
+- tile-level and patient-level embeddings;
+- model weights and checkpoints;
+- NumPy archives and serialized intermediate objects;
+- generated figures, logs, and result directories;
+- local environment files and secrets; and
+- locally cloned third-party repositories.
+
+If private files were previously tracked, `.gitignore` alone is insufficient:
+
+```bash
+git rm -r --cached data results
+```
+
+Then verify the staged file list before committing. If sensitive content exists in repository history, rewrite the history using an approved tool and independently confirm that the material has been removed before publishing.
+
+---
+
+## Limitations
+
+- The framework depends on locally generated PET and H&E inputs whose upstream preprocessing and encoder checkpoints must be documented separately.
+- B2 raw-space pseudo-label supervision is an ablation and is not evidence of a biologically shared modality space.
+- B3 and B3iTS-HVox learn non-spatial cross-modal associations; neither performs PET-to-slide registration.
+- Attention faithfulness indicates model dependence on selected evidence, not causal or histopathological validity.
+- Internal cross-validation does not replace independent external validation.
+- Small subgroups can produce unstable estimates despite favourable mean performance.
+- PET-adapted CNN or foundation-model comparators should not be described as exact reproductions of studies performed in other imaging domains.
+
+---
+
+## Citation
+
+A formal software or manuscript citation has not yet been assigned. Until a versioned release or associated publication is available, cite the repository name together with the exact commit hash used for the analysis. Add a `CITATION.cff` file when the author list, repository URL, version, and DOI have been finalised.
+
+---
 
 ## References
 
@@ -595,4 +665,24 @@ Generated outputs are intentionally ignored by Git.
 
 ---
 
+## Licence
 
+Unless otherwise stated, the original source code and documentation in this repository are licensed under the **Apache License, Version 2.0**. See [`LICENSE`](LICENSE) for the complete terms and [`NOTICE`](NOTICE) for repository attribution.
+
+This licence applies only to material that the relevant copyright holder or contributor is authorised to license. It does **not** grant rights to clinical data, patient information, PET or H&E images, derived embeddings, trained checkpoints, pretrained model weights, generated results, manuscript figures, or other governed research artefacts. These materials are not distributed as part of the public repository and must remain subject to their original institutional, ethical, contractual, and data-governance requirements.
+
+Third-party libraries, pretrained models, datasets, copied code, and optional external repositories remain governed by their respective upstream licences and terms. Content cloned locally into `external/` is intentionally excluded from this repository and is not relicensed under Apache-2.0. Users are responsible for reviewing licence compatibility, preserving required notices, and obtaining any permissions needed for third-party material.
+
+---
+
+## Release checklist
+
+- [x] Add the Apache License 2.0 and repository NOTICE file.
+- [ ] Confirm that all repository copyright holders are authorised to publish their contributions under Apache-2.0.
+- [ ] Add the final repository metadata and `CITATION.cff`.
+- [ ] Add upstream PET and H&E encoder names, versions, and checkpoint identifiers.
+- [ ] Confirm that no governed data, embeddings, checkpoints, figures, or outputs are staged.
+- [ ] Freeze final fold manifests and resolved experiment configurations.
+- [ ] Run unit tests and runtime diagnostics.
+- [ ] Add `CITATION.cff` and, where appropriate, a versioned release DOI.
+- [ ] Review all clinical and scientific claims against the final validated experiments.

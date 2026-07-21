@@ -7,7 +7,6 @@
 /results/**
 /outputs/**
 /artifacts/**
-/run_archive/**
 /checkpoints/**
 /predictions/**
 
@@ -177,6 +176,3 @@ temp/
 *.local.yml
 .bash_history
 .zsh_history
-
-# Local experiment archives
-run_archive/

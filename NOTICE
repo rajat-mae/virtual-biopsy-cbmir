@@ -1,0 +1,10 @@
+Virtual Biopsy CBMIR
+Copyright 2026 the Virtual Biopsy CBMIR copyright holders and contributors
+
+This product includes software and documentation developed for the
+Virtual Biopsy CBMIR research project.
+
+Third-party software, pretrained models, datasets, and optional repositories
+are governed by their respective upstream licences and attribution terms.
+Material cloned locally into the external/ directory is not distributed as
+part of this repository and is not relicensed under the Apache License 2.0.
