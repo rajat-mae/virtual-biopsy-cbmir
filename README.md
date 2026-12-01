@@ -2,7 +2,7 @@
 
 **Pathology-informed, attention-guided PET retrieval with PET-only inference**
 
-Virtual Biopsy CBMIR is a research framework for learning clinically meaningful patient representations from positron emission tomography (PET) using multimodal PET–histopathology supervision. During training, PET representations are informed by haematoxylin and eosin (H&E) phenotype structure; at inference, the deployed model requires PET data only.
+Weakly Supervised Pathology-Informed Representation Learning for PET-Based Content Retrieval of Intra-Tumour Heterogeneity is a research framework for learning clinically meaningful patient representations from positron emission tomography (PET) using multimodal PET–histopathology supervision. During training, PET representations are informed by haematoxylin and eosin (H&E) phenotype structure; at inference, the deployed model requires PET data only.
 
 The repository supports explicit PET tile modelling, implicit 3-D feature-grid modelling, teacher–student distillation, attention-guided retrieval, held-out hotspot validation, and reproducible patient-level cross-validation against PET-adapted retrieval baselines.
 
@@ -20,24 +20,6 @@ The repository supports explicit PET tile modelling, implicit 3-D feature-grid m
 
 ---
 
-## Contents
-
-- [Overview](#overview)
-- [Method families](#method-families)
-- [Repository structure](#repository-structure)
-- [Installation](#installation)
-- [Required local data](#required-local-data)
-- [Quick start](#quick-start)
-- [Detailed workflows](#detailed-workflows)
-- [Evaluation and outputs](#evaluation-and-outputs)
-- [Reproducibility](#reproducibility)
-- [Data governance](#data-governance)
-- [Limitations](#limitations)
-- [Citation](#citation)
-- [References](#references)
-- [Licence](#licence)
-
----
 
 ## Overview
 
@@ -73,19 +55,19 @@ PET volumes / PET tiles              H&E embeddings or phenotype descriptors
 
 ## Method families
 
-### Explicit tiling: B1, B2, and B3
+### Explicit tiling: S1, S2, and S3
 
 The explicit pipeline operates on precomputed PET and H&E tile embeddings.
 
 | Method | Description | Role |
 |---|---|---|
-| **B1** | Multimodal teacher with PET-only student distillation, without H&E nearest-tile pseudo-label supervision. | PET-only distillation baseline. |
-| **B2** | Adds exploratory raw-space nearest-H&E pseudo-label supervision. | Ablation only. |
-| **B3** | Learns PET and H&E projection heads using training-fold patients, freezes the aligned space, and generates H&E-informed teacher supervision. | Preferred explicit cross-modal variant. |
+| **S1** | Multimodal teacher with PET-only student distillation, without H&E nearest-tile pseudo-label supervision. | PET-only distillation baseline. |
+| **S2** | Adds exploratory raw-space nearest-H&E pseudo-label supervision. | Ablation only. |
+| **S3** | Learns PET and H&E projection heads using training-fold patients, freezes the aligned space, and generates H&E-informed teacher supervision. | Preferred explicit cross-modal variant. |
 
-### Implicit tiling: B3iTS-HVox
+### Implicit tiling: iTS-HVox
 
-B3iTS-HVox receives a 3-D PET tumour crop and learns a spatial feature grid. Active feature-grid locations are treated as **derived pseudo-voxels**, removing the need for an independently generated PET tile list.
+iTS-HVox receives a 3-D PET tumour crop and learns a spatial feature grid. Active feature-grid locations are treated as **derived pseudo-voxels**, removing the need for an independently generated PET tile list.
 
 A local projection head maps each derived location into a shared representation space, while a prototype prediction head estimates its association with H&E-derived phenotype prototypes. Entropic optimal transport provides a soft many-to-many association between PET-derived locations and pathology phenotype prototypes.
 
@@ -189,7 +171,7 @@ Private clinical data, medical images, embeddings, masks, checkpoints, and exper
 
 ## Quick start
 
-### Explicit B1–B3 workflow
+### Explicit ablation S1–S3 workflow
 
 ```bash
 conda activate vb_b4
@@ -230,7 +212,7 @@ python scripts/run_fair_pre_b4.py \
 > [!CAUTION]
 > Add `--reset --confirm-reset DELETE_FAIR_PRE_B4_RESULTS` only when the existing output directory for the selected study tag is intended to be deleted.
 
-### Implicit B3iTS-HVox workflow
+### Implicit iTS-HVox workflow
 
 Define the study paths once:
 
@@ -680,16 +662,4 @@ This licence applies only to material that the relevant copyright holder or cont
 
 Third-party libraries, pretrained models, datasets, copied code, and optional external repositories remain governed by their respective upstream licences and terms. Content cloned locally into `external/` is intentionally excluded from this repository and is not relicensed under Apache-2.0. Users are responsible for reviewing licence compatibility, preserving required notices, and obtaining any permissions needed for third-party material.
 
----
 
-## Release checklist
-
-- [x] Add the Apache License 2.0 and repository NOTICE file.
-- [ ] Confirm that all repository copyright holders are authorised to publish their contributions under Apache-2.0.
-- [ ] Add the final repository metadata and `CITATION.cff`.
-- [ ] Add upstream PET and H&E encoder names, versions, and checkpoint identifiers.
-- [ ] Confirm that no governed data, embeddings, checkpoints, figures, or outputs are staged.
-- [ ] Freeze final fold manifests and resolved experiment configurations.
-- [ ] Run unit tests and runtime diagnostics.
-- [ ] Add `CITATION.cff` and, where appropriate, a versioned release DOI.
-- [ ] Review all clinical and scientific claims against the final validated experiments.
