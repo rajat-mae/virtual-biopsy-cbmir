@@ -9,6 +9,8 @@
 /artifacts/**
 /checkpoints/**
 /predictions/**
+/private_data/**
+/replication_seed10_cohort134_sections_3_1_to_3_5/runs/**
 
 # Permit optional directory placeholders or a non-sensitive data notice
 !/data/.gitkeep
@@ -161,6 +163,7 @@ temp/
 *.swp
 *.swo
 *~
+*.orig
 
 # Archives frequently used to transfer private datasets or results
 *.zip

@@ -1,0 +1,99 @@
+study:
+  id: b3its_sections_3_1_to_3_7_seed10_cohort134
+  project_root: .
+  run_dir: runs/seed10_nested
+  seed: 10
+  n_folds: 5
+  expected_patients: 134
+  validation_patients_per_fold: 11
+  split_balance_candidates: 2000
+  tuning_protocol: nested_cv_within_outer_training_partition
+  outer_test_policy: evaluate_once_after_all_hyperparameters_are_frozen
+
+# These paths are deliberately local and ignored by Git. See DATA_CONTRACT.md.
+sources:
+  clinical_csv: private_data/seed10/clinical_labels_134.csv
+  hne_dir: private_data/seed10/hne
+  source_manifest: private_data/seed10/source_manifest_134.csv
+  volume_manifest: private_data/seed10/b3i_volume_manifest.csv
+  nnfoundation_tumour_slice_csv: private_data/seed10/nnfoundation/pretrained_no_mask.csv
+  lesion_nifti_dir: private_data/seed10/pet_lesion_nifti
+  nnfoundation_encoder_script: private_data/seed10/nnfoundation/extract_nnfoundation_pet_embeddings.py
+
+phenotypes:
+  model_labels: [Tumour Aggressiveness, Tumour Instability, Tumour Suppression]
+  manuscript_labels: [Tumour Aggressiveness, Genome Instability, Tumour Suppression]
+  excluded: [Tumour Microenvironment, Tumour Adaptation]
+
+split_balance:
+  Clinical_Stage: 4.0
+  Treatment_Group: 2.0
+  Sex: 1.0
+  Event: 1.0
+  Survival: 1.0
+
+original_hvox:
+  teacher_epochs: 100
+  student_epochs: 100
+  fixed_shape: 64,64,64
+  batch_size: 4
+  base_channels: 8
+  projection_dim: 128
+  bbox_margin: 4
+  max_hne_patches: 256
+  max_pet_locations_ot: 1024
+  repeat_seeds: 1
+
+training:
+  ablation_stages: [pet_only, hne_alignment, soft_assignment, ot, distillation]
+  teacher_epochs: 25
+  student_epochs: 35
+  batch_size: 4
+  fixed_shape: 48,48,48
+  base_channels: 8
+  max_hne_patches: 256
+  max_pet_locations_ot: 1024
+  three_d_epochs: 60
+  three_d_patience: 12
+  three_d_fixed_shape: [64, 64, 64]
+  three_d_base_channels: 16
+  three_d_embedding_dim: 256
+
+analysis:
+  primary_endpoint: Clinical_Stage
+  primary_metric: mAP@3
+  bootstrap_replicates: 5000
+  paired_permutations: 10000
+  chance_permutations: 10000
+  metrics: [mAP@3, MRR@3, Precision@3, Recall@3, nDCG@3, CMC@1, CMC@3]
+  manuscript_comparison_metrics: [mAP@3, Precision@3, Recall@3, nDCG@3]
+  categorical_endpoints:
+    Clinical_Stage:
+      role: primary
+      included_levels: [III, IV]
+    Treatment_Group: {role: exploratory}
+    Sex: {role: exploratory}
+    Event: {role: exploratory}
+    Survival: {role: exploratory}
+  continuous_endpoints:
+    Survival_months:
+      role: exploratory
+      metric: top3_mean_absolute_difference_months
+  excluded_clinical_fields:
+    Type: Legacy dataset partition; not a clinical phenotype.
+  multiplicity: Benjamini-Hochberg within endpoint or metric comparison families
+  cross_fold_test: exact_two_sided_paired_sign_flip
+  cross_fold_figure_test: two_sided_paired_t_unadjusted
+
+baselines:
+  radiomics_preset: first_order_and_shape
+  mip_backbones: [resnet50, densenet121]
+  mip_mask_label: 1
+  nnfoundation_input_shape: [192, 192, 192]
+  nnfoundation_bbox_margin: 8
+  nnfoundation_embedding_dim: 1056
+
+environment:
+  # Activate knee-ssl first, or set SEED10_PYTHON to an absolute interpreter.
+  python: python
+  nnfoundation_checkpoint: private_data/pretrained/nnFoundationViT/checkpoint_final.pth

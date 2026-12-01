@@ -1,0 +1,75 @@
+study:
+  id: pre_b4_fair_full_cv5_seed7
+  project_root: .
+  fold_dir: data/splits/pre_b4_fair_full_cv5_seed7_cv5
+  fold_glob: fold_[0-9].csv
+  clinical_csv: data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/clinical_labels_common.csv
+  patient_id_column: patient_id
+  label_column: Clinical_Stage
+  included_labels: [III, IV]
+  expected_folds: 5
+  expected_fold_sha256:
+    1: 47fdc571c44a6b12e305670631c3f17bdecef7b28cbab3ef54ca9865b6470efd
+    2: 22be01d1fd4a6e87afa02a39ad7c2e1233ae61cfa4048e9d2cbc50672b37fc9f
+    3: b1d5d6a17df9459454f3187689967cdd6ab533a6fd42820b7f235d32eace2c64
+    4: 916a28b8a1caa635b607b3a6cb282d59b1418e058df509740ba31628a8a4b170
+    5: 7bd715c714a2fec71a45eb3f55af5273551345ac5cc7c3756b4c39ad43e8c662
+
+analysis:
+  query_split: test
+  gallery_split: train
+  primary_method: B3iTS_HVox_hotspot
+  primary_metric: mAP@3
+  # mAP@3 remains the pre-specified primary endpoint. The other metrics are
+  # complementary/exploratory views of early and cumulative retrieval quality.
+  metrics:
+    - mAP@3
+    - MRR@3
+    - mAP@5
+    - MRR@5
+    - mAP@7
+    - MRR@7
+    - CMC@1
+    - CMC@3
+    - CMC@5
+    - CMC@7
+    - Precision@3
+    - Precision@5
+    - Precision@7
+    - Recall@3
+    - Recall@5
+    - Recall@7
+    - nDCG@3
+    - nDCG@5
+    - nDCG@7
+  chance_permutations: 10000
+  bootstrap_replicates: 2000
+  seed: 7
+  alternative: greater_than_chance
+  common_subset_policy: primary_method_coverage
+
+methods:
+  B3iTS_HVox_hotspot:
+    path: results/pre_b4_fair_full_cv5_seed7/internal_cv_b3i_ts_hvox/fold_{fold}/embeddings/B3iTS_HVox_hotspot.npz
+    embedding_key: embeddings
+    role: primary
+  B3_hotspot:
+    path: results/pre_b4_fair_full_cv5_seed7/internal_cv/fold_{fold}/embeddings/B3_hotspot.npz
+    embedding_key: embeddings
+    role: secondary
+  B3_global:
+    path: results/pre_b4_fair_full_cv5_seed7/internal_cv/fold_{fold}/embeddings/B3_global.npz
+    embedding_key: embeddings
+    role: secondary
+  PET_Original_FirstOrder_Shape:
+    path: results/pre_b4_fair_full_cv5_seed7/external_baselines/PET_Original_FirstOrder_Shape.npz
+    embedding_key: embeddings
+    role: secondary
+  MahbodStyle_ResNet50_PET_MIP:
+    path: results/pre_b4_fair_full_cv5_seed7/external_baselines/MahbodStyle_ResNet50_PET_MIP.npz
+    embedding_key: embeddings
+    role: secondary
+  MahbodStyle_DenseNet121_PET_MIP:
+    path: results/pre_b4_fair_full_cv5_seed7/external_baselines/MahbodStyle_DenseNet121_PET_MIP.npz
+    embedding_key: embeddings
+    role: secondary

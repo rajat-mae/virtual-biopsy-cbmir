@@ -1,0 +1,167 @@
+study:
+  id: pre_b4_fair_full_cv5_seed7
+  project_root: .
+  fold_dir: data/splits/pre_b4_fair_full_cv5_seed7_cv5
+  clinical_csv: data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/clinical_labels_common.csv
+  volume_manifest_csv: data/pre_b4_fair_full_cv5_seed7/b3i/b3i_volume_manifest.csv
+  patient_id_column: patient_id
+  label_column: Clinical_Stage
+  included_labels: [III, IV]
+  expected_folds: 5
+  expected_fold_sha256:
+    1: 47fdc571c44a6b12e305670631c3f17bdecef7b28cbab3ef54ca9865b6470efd
+    2: 22be01d1fd4a6e87afa02a39ad7c2e1233ae61cfa4048e9d2cbc50672b37fc9f
+    3: b1d5d6a17df9459454f3187689967cdd6ab533a6fd42820b7f235d32eace2c64
+    4: 916a28b8a1caa635b607b3a6cb282d59b1418e058df509740ba31628a8a4b170
+    5: 7bd715c714a2fec71a45eb3f55af5273551345ac5cc7c3756b4c39ad43e8c662
+
+analysis:
+  seed: 7
+  query_split: test
+  gallery_split: train
+  primary_method: proposed_hvox
+  primary_metric: mAP@3
+  common_subset_policy: exact_locked_fold_coverage
+  bootstrap_replicates: 5000
+  paired_permutations: 10000
+  metrics:
+    - mAP@3
+    - MRR@3
+    - nDCG@3
+    - CMC@1
+    - CMC@3
+    - Precision@3
+    - Recall@3
+    - mAP@5
+    - MRR@5
+    - nDCG@5
+    - CMC@5
+    - Precision@5
+    - Recall@5
+    - mAP@7
+    - MRR@7
+    - nDCG@7
+    - CMC@7
+    - Precision@7
+    - Recall@7
+
+# All embedding files must contain patient IDs plus a 2-D `embeddings` array.
+# Fold-invariant frozen extractors may point to one file; train-fitted methods
+# must use {fold}. The strict evaluator rejects incomplete five-fold methods.
+methods:
+  clinical_radiomics:
+    display_name: Clinical + PET radiomics
+    family: Clinical/radiomics
+    training: train-fold fitted preprocessing; no endpoint/outcome columns
+    path: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/clinical_radiomics/fold_{fold}/embeddings.npz
+    embedding_key: embeddings
+  pet_mip_resnet50:
+    display_name: 2-D PET MIP CNN (ResNet-50)
+    family: 2-D PET CNN
+    training: frozen zero-shot ImageNet encoder
+    path: results/pre_b4_fair_full_cv5_seed7/external_baselines/MahbodStyle_ResNet50_PET_MIP.npz
+    embedding_key: embeddings
+  pet_mip_densenet121:
+    display_name: 2-D PET MIP CNN (DenseNet-121)
+    family: 2-D PET CNN
+    training: frozen zero-shot ImageNet encoder; sensitivity baseline
+    path: results/pre_b4_fair_full_cv5_seed7/external_baselines/MahbodStyle_DenseNet121_PET_MIP.npz
+    embedding_key: embeddings
+  supervised_3d_cnn:
+    display_name: Supervised 3-D PET CNN
+    family: 3-D supervised
+    training: train-fold Stage III/IV supervision; validation-only checkpoint selection
+    path: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/supervised_3d_cnn/fold_{fold}/embeddings.npz
+    embedding_key: embeddings
+  pet_ssl_3d:
+    display_name: PET-only 3-D SSL
+    family: 3-D self-supervised
+    training: train-fold SimCLR; no clinical-stage labels
+    path: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/pet_ssl_3d/fold_{fold}/embeddings.npz
+    embedding_key: embeddings
+  nnfoundation_vit:
+    display_name: nnFoundationViT (tumour-slice volume)
+    family: 3-D foundation
+    training: frozen official pretrained encoder; complete tumour-containing PET slices; all valid patch tokens
+    path: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/nnfoundation_vit/fold_{fold}/embeddings.npz
+    embedding_key: embeddings
+  nnfoundation_bbox8:
+    display_name: nnFoundationViT (bbox+8 context)
+    family: 3-D foundation
+    training: frozen official pretrained encoder; original PET/SEG tumour bbox plus 8 voxels; all valid patch tokens
+    path: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/nnfoundation_bbox8/fold_{fold}/embeddings.npz
+    embedding_key: embeddings
+  proposed_hvox:
+    display_name: Proposed HVox
+    family: Proposed
+    training: locked seed-7 fold model
+    path: results/pre_b4_fair_full_cv5_seed7/internal_cv_b3i_ts_hvox/fold_{fold}/embeddings/B3iTS_HVox_hotspot.npz
+    embedding_key: embeddings
+  distilled_student:
+    display_name: Proposed distilled PET student
+    family: Proposed
+    training: controlled train-fold multimodal-to-PET distillation
+    path: results/pre_b4_fair_full_cv5_seed7/controlled_ablation_3_3_3_4/distillation/fold_{fold}/embeddings/student_pet_hotspot.npz
+    embedding_key: embeddings
+  multimodal_teacher:
+    display_name: Multimodal teacher (ceiling)
+    family: Proposed teacher
+    training: controlled train-fold PET + H&E teacher; not deployment model
+    path: results/pre_b4_fair_full_cv5_seed7/controlled_ablation_3_3_3_4/distillation/fold_{fold}/embeddings/teacher_multimodal_hotspot.npz
+    embedding_key: embeddings
+
+clinical_radiomics:
+  radiomics_npz: results/pre_b4_fair_full_cv5_seed7/external_baselines/PET_Original_FirstOrder_Shape.npz
+  numeric_columns: [Age, BMI]
+  categorical_columns:
+    - Sex
+    - Respiratory
+    - Renal
+    - Diabetes
+    - Smoker
+    - Alcohol
+    - Dysphagia
+    - Odynophagia
+    - Nausea
+    - Vomiting
+    - Bleeding
+    - Indigestion
+  forbidden_columns_regex: '(?i)(stage|survival|event|treatment|complication|metasta)'
+  block_weights: {clinical: 1.0, radiomics: 1.0}
+
+training_3d:
+  output_root: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines
+  lesion_dir: private_data/seed10/pet_lesion_nifti
+  input_mode: pre_extracted_all_tumour_slices
+  fixed_shape: [64, 64, 64]
+  batch_size: 4
+  num_workers: 0
+  epochs: 60
+  patience: 12
+  learning_rate: 0.0002
+  weight_decay: 0.0001
+  base_channels: 16
+  embedding_dim: 256
+  temperature: 0.15
+
+nnfoundation:
+  checkpoint: private_data/pretrained/nnFoundationViT/checkpoint_final.pth
+  lesion_dir: private_data/seed10/pet_lesion_nifti
+  precomputed_csv: private_data/seed10/nnfoundation/pretrained_no_mask.csv
+  input_shape: [192, 192, 192]
+  input_mode: all_tumour_slices_full_tokens
+  expected_mask_ratio: 0.0
+  expected_views: 1
+  expected_embedding_dim: 1056
+  output_root: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/nnfoundation_vit
+
+nnfoundation_bbox8:
+  checkpoint: private_data/pretrained/nnFoundationViT/checkpoint_final.pth
+  source_encoder_script: private_data/seed10/nnfoundation/extract_nnfoundation_pet_embeddings.py
+  input_shape: [192, 192, 192]
+  bbox_margin: 8
+  tumour_label: 1
+  mask_axis_order: zyx
+  mask_ratio: 0.0
+  views: 1
+  output_root: results/pre_b4_fair_full_cv5_seed7/section_3_5_baselines/nnfoundation_bbox8

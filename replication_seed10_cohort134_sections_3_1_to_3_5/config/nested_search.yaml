@@ -1,0 +1,58 @@
+protocol:
+  inner_folds: 3
+  stratification: Clinical_Stage
+  selection_metric: mAP@3
+  query_split: val
+  gallery_split: train
+  included_labels: [III, IV]
+  search_mode: successive_halving
+  screening_inner_folds: [1]
+  confirmation_inner_folds: [1, 2, 3]
+  screening_teacher_epochs: 8
+  screening_student_epochs: 10
+  confirmation_teacher_epochs: 25
+  confirmation_student_epochs: 35
+  promote_loss_candidates: 10
+  promote_ot_candidates: 12
+  final_teacher_epochs: 100
+  final_student_epochs: 100
+  tie_breakers: [collapse_indicator_ascending, mean_mAP3_descending]
+
+loss_search:
+  baseline:
+    teacher_label_weight: 1.0
+    student_label_weight: 1.0
+    distill_embedding_weight: 1.0
+    distill_proto_weight: 0.5
+    student_hne_contrastive_weight: 0.20
+    student_ot_weight: 1.0
+    diversity_weight: 0.03
+    sparsity_weight: 0.01
+  ranges:
+    teacher_label_weight: [0.5, 2.0]
+    student_label_weight: [0.5, 2.0]
+    distill_embedding_weight: [0.5, 2.0]
+    distill_proto_weight: [0.25, 1.0]
+    student_hne_contrastive_weight: [0.05, 0.50]
+    student_ot_weight: [0.5, 1.5]
+    diversity_weight: [0.01, 0.10]
+    sparsity_weight: [0.005, 0.03]
+  fractional_factorial_candidates: 8
+  fixed_assignment_during_loss_search:
+    assignment_method: sinkhorn
+    epsilon: 0.07
+    marginal_scheme: uniform
+    teacher_ot_weight: 0.75
+
+ot_search:
+  assignment_methods: [nearest, softmax, sinkhorn]
+  entropy_regularisation: [0.03, 0.07, 0.15, 0.30]
+  softmax_temperatures: [0.03, 0.07, 0.15, 0.30]
+  sinkhorn_marginals: [uniform, empirical_frequency, phenotype_balanced]
+  teacher_ot_coefficients: [0.25, 0.75, 1.50]
+  sinkhorn_max_iterations: 40
+  sinkhorn_tolerance: 0.0001
+  sinkhorn_check_every: 5
+  source_marginal: uniform_over_active_pet_grid
+  cost: one_minus_cosine_of_l2_normalized_pet_and_projected_hne
+  stop_gradient: [pet_cost_features, hne_cost_features, assignment_plan, phenotype_target]

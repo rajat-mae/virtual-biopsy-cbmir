@@ -1,0 +1,35 @@
+study:
+  id: pre_b4_fair_full_cv5_seed7
+  project_root: .
+  fold_dir: data/splits/pre_b4_fair_full_cv5_seed7_cv5
+  fold_glob: fold_[1-5].csv
+  cv_manifest_long: data/splits/pre_b4_fair_full_cv5_seed7_cv5/cv_manifest_long.csv
+  clinical_csv: data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/clinical_labels_common.csv
+  volume_manifest: data/pre_b4_fair_full_cv5_seed7/b3i/b3i_volume_manifest.csv
+  hne_dir: data/fair_pre_b4/pre_b4_fair_full_cv5_seed7/tile_embeddings_json/hne
+  output_root: results/pre_b4_fair_full_cv5_seed7/controlled_ablation_3_3_3_4
+  reference_full_model: results/pre_b4_fair_full_cv5_seed7/internal_cv_b3i_ts_hvox/fold_{fold}/embeddings/B3iTS_HVox_hotspot.npz
+  expected_fold_sha256:
+    1: 47fdc571c44a6b12e305670631c3f17bdecef7b28cbab3ef54ca9865b6470efd
+    2: 22be01d1fd4a6e87afa02a39ad7c2e1233ae61cfa4048e9d2cbc50672b37fc9f
+    3: b1d5d6a17df9459454f3187689967cdd6ab533a6fd42820b7f235d32eace2c64
+    4: 916a28b8a1caa635b607b3a6cb282d59b1418e058df509740ba31628a8a4b170
+    5: 7bd715c714a2fec71a45eb3f55af5273551345ac5cc7c3756b4c39ad43e8c662
+
+ablation:
+  stages: [pet_only, hne_alignment, soft_assignment, ot, distillation]
+  folds: [1, 2, 3, 4, 5]
+  seed: 7
+  teacher_epochs: 25
+  student_epochs: 35
+  batch_size: 4
+  fixed_shape: 48,48,48
+  base_channels: 8
+  max_hne_patches: 256
+  max_pet_locations_ot: 1024
+  ot_epsilon: 0.07
+  ot_iters: 40
+  bootstrap_replicates: 5000
+  paired_permutations: 10000
+  included_labels: [III, IV]
+  metrics: [mAP@3, MRR@3, Precision@3, Recall@3, nDCG@3, CMC@1, CMC@3, CMC@5, CMC@7]

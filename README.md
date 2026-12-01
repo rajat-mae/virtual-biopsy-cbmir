@@ -6,6 +6,13 @@ Virtual Biopsy CBMIR is a research framework for learning clinically meaningful 
 
 The repository supports explicit PET tile modelling, implicit 3-D feature-grid modelling, teacher–student distillation, attention-guided retrieval, held-out hotspot validation, and reproducible patient-level cross-validation against PET-adapted retrieval baselines.
 
+> [!TIP]
+> **Seed-10 manuscript reproduction.** The self-contained code and step-by-step
+> instructions for the 134-patient Seed-10 folds, nested tuning, external PET
+> baselines, internal ablations, fold-paired statistics, and hotspot deletion
+> analysis are in
+> [`replication_seed10_cohort134_sections_3_1_to_3_5/`](replication_seed10_cohort134_sections_3_1_to_3_5/README.md).
+
 > [!IMPORTANT]
 > **Research use only.** This software is not a medical device and is not intended for diagnosis, treatment selection, biopsy guidance, or direct clinical decision-making.
 >
