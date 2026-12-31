@@ -1,0 +1,151 @@
+study:
+  name: qlora_nn
+  seed: 10
+  cohort_size: 134
+  outer_folds: 5
+  inner_folds: 3
+  repeats: [10, 11, 12]
+
+protocol:
+  selection_target: spatial_hne_only
+  permit_retrieval_in_selection: false
+  permit_clinical_endpoint_in_selection: false
+  retrieval_is_locked_test_only: true
+  outer_test_adapter_access: forbidden
+
+nnfoundation:
+  source: private_data/nnfoundation/extract_nnfoundation_pet_embeddings.py
+  checkpoint: private_data/pretrained/nnFoundationViT/checkpoint_final.pth
+  crop_margin_voxels: 8
+  input_shape: [192, 192, 192]
+  tumour_overlap_threshold: 0.0
+  max_tokens: 2048
+  context_fraction: 0.25
+
+qlora:
+  quantization: nf4
+  double_quantization: true
+  compute_dtype: bfloat16
+  rank: 8
+  alpha: 16
+  dropout: 0.05
+  last_blocks: 4
+  target_modules:
+    - attn.q_proj
+    - attn.k_proj
+    - attn.v_proj
+    - attn.proj
+    - mlp.fc1_g
+    - mlp.fc1_x
+    - mlp.fc2
+  gradient_checkpointing: true
+  learning_rate: 0.00002
+  weight_decay: 0.0001
+  epochs: 20
+  patience: 5
+  composition_weight: 1.0
+  hne_patch_anchor_weight: 0.5
+  cross_modal_local_weight: 0.25
+  spatial_tv_weight: 0.1
+
+head_training:
+  teacher_epochs: 60
+  student_epochs: 60
+  patience: 12
+  batch_size: 8
+  projection_dim: 128
+  head_hidden_dim: 256
+  learning_rate: 0.0002
+  weight_decay: 0.0001
+  teacher_label_weight: 1.0
+  student_label_weight: 1.0
+  fusion_weight: 0.5
+  distill_embedding_weight: 1.0
+  distill_prototype_weight: 0.5
+  student_hne_weight: 0.25
+  hotspot_weight: 0.5
+  hotspot_confidence_weight: 1.0
+  marginal_mode: empirical_frequency
+
+# Historical candidate definitions retained for configuration provenance.
+# run_nnfoundation_bbox8_qlora_full.py does NOT search this grid: it reads each
+# selected CNN candidate JSON. head_training is used for budget/batch/width;
+# remaining head options use the trainer defaults, as in the completed run.
+candidates:
+  - id: c00_no_spatial
+    eligible: false
+    anchor_temperature: 0.20
+    hne_patch_anchor_weight: 0.00
+    pet_anchor_weight: 0.00
+    cross_modal_local_weight: 0.00
+    spatial_neighbour_weight: 0.00
+    spatial_sigma: 1.0
+    ot_epsilon: 0.10
+    ot_alignment_weight: 0.00
+    ot_marginal_weight: 0.00
+  - id: h01_balanced
+    eligible: true
+    anchor_temperature: 0.20
+    hne_patch_anchor_weight: 0.50
+    pet_anchor_weight: 0.25
+    cross_modal_local_weight: 0.25
+    spatial_neighbour_weight: 0.10
+    spatial_sigma: 1.0
+    ot_epsilon: 0.10
+    ot_alignment_weight: 0.50
+    ot_marginal_weight: 0.10
+  - id: h02_semantic
+    eligible: true
+    anchor_temperature: 0.15
+    hne_patch_anchor_weight: 1.00
+    pet_anchor_weight: 0.50
+    cross_modal_local_weight: 0.50
+    spatial_neighbour_weight: 0.05
+    spatial_sigma: 1.0
+    ot_epsilon: 0.08
+    ot_alignment_weight: 0.75
+    ot_marginal_weight: 0.10
+  - id: h03_spatial
+    eligible: true
+    anchor_temperature: 0.20
+    hne_patch_anchor_weight: 0.50
+    pet_anchor_weight: 0.25
+    cross_modal_local_weight: 0.25
+    spatial_neighbour_weight: 0.25
+    spatial_sigma: 1.5
+    ot_epsilon: 0.10
+    ot_alignment_weight: 0.50
+    ot_marginal_weight: 0.20
+  - id: h04_ot
+    eligible: true
+    anchor_temperature: 0.20
+    hne_patch_anchor_weight: 0.50
+    pet_anchor_weight: 0.25
+    cross_modal_local_weight: 0.25
+    spatial_neighbour_weight: 0.10
+    spatial_sigma: 1.0
+    ot_epsilon: 0.05
+    ot_alignment_weight: 1.00
+    ot_marginal_weight: 0.25
+  - id: h05_regularised
+    eligible: true
+    anchor_temperature: 0.25
+    hne_patch_anchor_weight: 0.75
+    pet_anchor_weight: 0.25
+    cross_modal_local_weight: 0.50
+    spatial_neighbour_weight: 0.15
+    spatial_sigma: 1.5
+    ot_epsilon: 0.12
+    ot_alignment_weight: 0.75
+    ot_marginal_weight: 0.25
+
+selection:
+  domains:
+    - hne_composition
+    - local_semantics
+    - spatial_coherence
+    - phenotype_usage
+    - repeat_stability
+  require_noncollapse: true
+  strict_collapse_threshold: 0
+  tie_breaker: lower_complexity

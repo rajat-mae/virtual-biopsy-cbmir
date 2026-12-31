@@ -1,0 +1,100 @@
+study:
+  seed: 10
+  patients: 134
+  outer_folds: 5
+  inner_folds: 3
+  habitat_v2: true
+  strong_class_balance: false
+  selection_uses_clinical_labels: false
+  selection_uses_retrieval: false
+  selection_domains: [hne_fidelity, local_semantics, spatial_coherence, map_stability, noncollapse]
+  outer_test_used_for_tuning: false
+  primary_goal: H&E-anchored PET habitat characterisation
+
+input:
+  representation: original PET tumour bounding box plus 8 voxels
+  channels: [tumour_robust_pet, train_fold_standardised_log1p_raw_pet]
+  quantitative_statistics_source: training patients only
+  segmentation_role: tumour crop and active-grid mask only
+  fixed_shape: [64, 64, 64]
+  cnn_feature_stride: [4, 4, 4]
+  feature_grid_shape: [16, 16, 16]
+  direct_pet_correspondence: true
+  active_mask_downsampling: adaptive_max_pool3d
+  tumour_label: 1
+  mask_axis_order: zyx
+
+training:
+  teacher_epochs: 60
+  student_epochs: 60
+  patience: 12
+  batch_size: 4
+  max_hne_patches: 256
+  max_pet_locations_ot: 1024
+  projection_dim: 128
+  repeat_seeds: 3
+
+selection_constraints:
+  protocol: inner_validation_multidomain_harmonic_ranking
+  requires_repeat_map_stability: true
+  retrieval_locked_until_after_selection: true
+  clinical_labels_locked_until_after_selection: true
+
+common: &common
+  lr: 0.0002
+  weight_decay: 0.0001
+  base_channels: 12
+  teacher_label_weight: 1.0
+  student_label_weight: 1.0
+  teacher_fusion_weight: 0.5
+  distill_embedding_weight: 1.0
+  distill_proto_weight: 0.5
+  student_hne_contrastive_weight: 0.25
+  diversity_weight: 0.0
+  sparsity_weight: 0.0
+  class_balance_weight: 0.0
+  class_presence_weight: 0.0
+  class_presence_threshold: 0.10
+  minimum_winner_fraction: 0.0
+  winner_target_ratio: 0.0
+  soft_winner_temperature: 0.10
+  hotspot_pooling_temperature: 0.50
+  hotspot_confidence_weight: 1.0
+  marginal_scheme: empirical_frequency
+  assignment_temperature: 0.07
+  spatial_neighbourhood: 6
+
+# c00 is a formal no-spatial negative control and cannot be selected.
+# Primary candidates vary only biologically relevant local grounding, OT and
+# spatial weights; no retrieval or clinical endpoint enters this grid.
+candidates:
+  - {<<: *common, id: c00_no_spatial, eligible_for_primary: false,
+     anchor_temperature: 0.10, hne_patch_anchor_weight: 1.0,
+     pet_anchor_weight: 1.0, cross_modal_local_weight: 1.0,
+     spatial_tv_weight: 0.0, spatial_edge_sigma: 0.50,
+     ot_epsilon: 0.07, teacher_ot_weight: 1.0, student_ot_weight: 1.0}
+  - {<<: *common, id: h01_balanced_local,
+     anchor_temperature: 0.10, hne_patch_anchor_weight: 1.0,
+     pet_anchor_weight: 1.0, cross_modal_local_weight: 1.0,
+     spatial_tv_weight: 0.03, spatial_edge_sigma: 0.50,
+     ot_epsilon: 0.07, teacher_ot_weight: 1.0, student_ot_weight: 1.0}
+  - {<<: *common, id: h02_hne_anchor,
+     anchor_temperature: 0.07, hne_patch_anchor_weight: 2.0,
+     pet_anchor_weight: 1.0, cross_modal_local_weight: 1.0,
+     spatial_tv_weight: 0.03, spatial_edge_sigma: 0.50,
+     ot_epsilon: 0.07, teacher_ot_weight: 1.0, student_ot_weight: 1.0}
+  - {<<: *common, id: h03_cross_modal,
+     anchor_temperature: 0.10, hne_patch_anchor_weight: 1.0,
+     pet_anchor_weight: 1.5, cross_modal_local_weight: 2.0,
+     spatial_tv_weight: 0.05, spatial_edge_sigma: 0.50,
+     ot_epsilon: 0.07, teacher_ot_weight: 1.0, student_ot_weight: 1.0}
+  - {<<: *common, id: h04_sharp_ot,
+     anchor_temperature: 0.07, hne_patch_anchor_weight: 1.5,
+     pet_anchor_weight: 1.5, cross_modal_local_weight: 1.5,
+     spatial_tv_weight: 0.05, spatial_edge_sigma: 0.25,
+     ot_epsilon: 0.03, teacher_ot_weight: 1.5, student_ot_weight: 1.5}
+  - {<<: *common, id: h05_smooth_ot,
+     anchor_temperature: 0.15, hne_patch_anchor_weight: 1.0,
+     pet_anchor_weight: 1.0, cross_modal_local_weight: 1.5,
+     spatial_tv_weight: 0.10, spatial_edge_sigma: 1.00,
+     ot_epsilon: 0.15, teacher_ot_weight: 1.0, student_ot_weight: 1.0}

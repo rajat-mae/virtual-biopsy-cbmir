@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["cnn_vs_qlora/tests"]
+pythonpath = ["cnn_vs_qlora/src"]
+
+[tool.ruff]
+line-length = 120
