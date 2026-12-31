@@ -1,252 +1,186 @@
-# Seed-10 cohort-134 reproducibility workflow
+# Seed-10 CNN and QLoRA-NN: training and post-training analysis
 
-This package reproduces the Seed-10 experiments reported in Sections 3.1–3.7:
-patient-level folds and provenance, nested hyperparameter optimisation, empirical
-chance, controlled representation ablations, teacher–student deployment,
-established PET baselines, cross-fold paired tests, and hotspot deletion
-faithfulness.
+This package provides the two independent PET-only deployment methods used for the 134-patient, five-fold comparison:
 
-No research data are distributed. The repository contains code, public
-configuration templates, and schema documentation only. Clinical tables,
-patient manifests, NIfTI files, H&E embeddings, learned embeddings, checkpoints,
-logs, statistical outputs, and patient-level figures must remain under ignored
-`private_data/` and `runs/` directories.
+| Method | PET encoder | Downstream habitat model |
+|---|---|---|
+| **CNN** | Dense 3-D CNN, dual-channel PET, 64³ crop and 16³ feature grid | Phenotype-anchored HVox Habitat-V2 teacher/student |
+| **QLoRA-NN** | nnFoundationViT, NF4 QLoRA adaptation, 192³ encoder input and fold-specific token cache | HVox heads using the **CNN-selected fold-specific loss and spatial settings** |
 
-## 1. Design and leakage controls
+QLoRA-NN replaces the PET encoder with an adapted foundation transformer. It does not independently search the HVox hyperparameters. The released workflow preserves the settings actually used for the completed experiments. There is no combined or ensemble method.
 
-- Cohort: 134 patients with clinical labels, PET/segmentation inputs, and H&E
-  phenotype embeddings.
-- Outer evaluation: five patient-level folds generated with Seed 10. Every
-  patient is an outer-test case exactly once.
-- Per outer fold: approximately 107 patients remain after the 27/26-patient
-  test partition; 11 of those are locked as the outer validation partition and
-  approximately 96 are used for training. Exact counts are written to
-  `folds/cv_manifest_long.csv`.
-- Optimisation: three inner folds are built only from the corresponding outer
-  training partition. The outer validation and test patients are never used to
-  choose loss weights or OT settings.
-- Final fitting: the selected configuration for each outer fold is refit from
-  scratch using the full architecture and 100 teacher + 100 student epochs.
-- Retrieval: each outer-test query retrieves only from that fold's outer-train
-  gallery.
-- H&E phenotypes used by the model are Tumour Aggressiveness, Tumour
-  Instability, and Tumour Suppression. Tumour Microenvironment and Tumour
-  Adaptation are excluded.
+The five original outer folds, train galleries, held-out queries and three H&E labels are shared. Training and selection use H&E/spatial objectives; clinical stage, treatment and survival are post-selection retrieval endpoints, not supervision for these two primary methods. Only Tumour Aggressiveness, Tumour Instability and Tumour Suppression enter phenotype analysis. H&E is available during development; deployed PET embeddings and painting require PET plus the tumour mask.
 
-The fold files are hashed in `fold_lock.json`; downstream configurations embed
-those hashes and fail if a fold changes.
+## Environment and local inputs
 
-## 2. Environment
+Use Linux/WSL2 and a CUDA-enabled PyTorch installation. Activate your environment, install the base dependencies, then the optional QLoRA dependencies:
 
-WSL2 with NVIDIA CUDA is recommended. The original experiments used the
-`knee-ssl` Conda environment.
-
-```bash
-git clone https://github.com/rajat-mae/virtual-biopsy-cbmir.git
-cd virtual-biopsy-cbmir
+~~~bash
 conda activate knee-ssl
 python -m pip install -r replication_seed10_cohort134_sections_3_1_to_3_5/requirements-seed10.txt
+python -m pip install -r replication_seed10_cohort134_sections_3_1_to_3_5/requirements-qlora.txt
 export SEED10_PYTHON="$(command -v python)"
 export SEED10_GPUS=0,1
-```
+export PKG="$PWD/replication_seed10_cohort134_sections_3_1_to_3_5"
+~~~
 
-The nnFoundation comparison additionally requires a locally obtained
-nnFoundationViT checkpoint and its compatible encoder dependencies. The
-checkpoint is not redistributed.
+nnFoundationViT requires its matching encoder source, checkpoint and compatible upstream dependencies, obtained separately under their own terms. This repository does not download or redistribute model weights or patient data.
 
-## 3. Private input layout
+Set paths to the existing prepared run and completed model runs. These examples match the original WSL experiment; change them for your machine:
 
-Place governed inputs beneath `private_data/seed10/` or change the paths in
-`config/seed10.yaml`. The complete column and file contract is in
-[`DATA_CONTRACT.md`](DATA_CONTRACT.md).
+~~~bash
+export SEED10_RUNS_ROOT=/mnt/d/data/cohort_2_OAC/seed10_replication_cohort134/runs
+export SOURCE_RUN="$SEED10_RUNS_ROOT/other/seed10_nested"
+export CNN_V2_RUN="$SEED10_RUNS_ROOT/seed10_cnn_hvox_habitat_v2_all134"
+export QLORA_RUN="$SEED10_RUNS_ROOT/seed10_nnfoundation_bbox8_qlora_habitat_v2_all134"
+export HNE_DIR=/home/rajat/projects/vb_b4/data/tile_embeddings_json/hne
+export VOLUME_MANIFEST="$SOURCE_RUN/model_inputs/b3i_volume_manifest.csv"
+export ENCODER_SOURCE=/path/to/extract_nnfoundation_pet_embeddings.py
+export NNFOUNDATION_CHECKPOINT=/path/to/nnFoundationViT/checkpoint_final.pth
+~~~
 
-```text
-private_data/
-├── pretrained/nnFoundationViT/checkpoint_final.pth
-└── seed10/
-    ├── clinical_labels_134.csv
-    ├── source_manifest_134.csv
-    ├── b3i_volume_manifest.csv
-    ├── hne/*_tile_embeddings*.json
-    ├── pet_lesion_nifti/*.nii.gz
-    └── nnfoundation/
-        ├── pretrained_no_mask.csv
-        └── extract_nnfoundation_pet_embeddings.py
-```
+SOURCE_RUN must contain folds/, nested_cv/, model_inputs/b3i_volume_manifest.csv and the prepared clinical/configuration inputs. The wrappers also recognize the original package/runs/seed10_nested and SEED10_RUNS_ROOT/seed10_nested locations. See [DATA_CONTRACT.md](DATA_CONTRACT.md) for input schemas. For a new governed dataset installation, the original preparation, baseline extraction and fold-lock workflow is retained in [LEGACY_SEED10_WORKFLOW.md](LEGACY_SEED10_WORKFLOW.md). Existing endpoint configurations must resolve to your local baseline embeddings.
 
-Do not put any private input under a tracked path. Both `private_data/` and
-`runs/` are ignored by Git.
+Keep imaging, clinical tables, H&E JSON, token caches, checkpoints and patient figures under ignored private_data/ or runs/ trees. Publishing the code does not publish those results.
 
-## 4. One-command execution
+## Train or resume CNN
 
-The full workflow is resumable: existing complete products are skipped unless
-`--force` is passed.
+The CNN first searches its predefined H&E/spatial candidates within the existing inner folds. The outer test partitions remain held out. Three repeat seeds support map-stability assessment. Clinical/retrieval scores are excluded from candidate selection.
 
-```bash
-bash replication_seed10_cohort134_sections_3_1_to_3_5/run_all_seed10_wsl.sh
-```
+~~~bash
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" preflight
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" tune
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" select
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" train
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" control
+~~~
 
-For a quick plumbing check, add `--smoke`; this reduces train-fitted models to
-one epoch and must not be used for manuscript results.
+For the full CNN sequence, including its original post-training stages:
 
-## 5. Stage-by-stage execution
+~~~bash
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" all
+~~~
 
-Set a short package variable:
+Completed outputs are reused according to each stage's existing checks. --force deliberately recomputes a stage; it is not required to resume missing folds. Preserve the selected candidate files:
 
-```bash
-PKG=replication_seed10_cohort134_sections_3_1_to_3_5
-```
+~~~
+CNN_V2_RUN/analysis/habitat_v2_hyperparameter_selection/selected/fold_1.json
+...
+CNN_V2_RUN/analysis/habitat_v2_hyperparameter_selection/selected/fold_5.json
+~~~
 
-### 5.1 Folds, provenance, and leakage audit
+[HABITAT_V2_ANALYSIS.md](HABITAT_V2_ANALYSIS.md) describes the CNN objectives and selection domains.
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" prepare
-```
+## Train or resume QLoRA-NN with CNN-selected HVox settings
 
-This verifies the 134-patient intersection, PET/H&E coverage, clinical columns,
-phenotype exclusions, balanced Seed-10 splits, outer-test-once invariant, and
-fold hashes. It also snapshots the exact executable code and renders locked
-downstream configurations.
+Run this after the five CNN selections exist:
 
-### 5.2 Nested loss and OT optimisation
+~~~bash
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" preflight
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" adapt-cache
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" heads
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" evaluate
+~~~
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" tune --full-grid
-```
+Or run/resume all four stages:
 
-Loss search jointly varies teacher/student label loss, embedding and prototype
-distillation, H&E contrastive, student OT, diversity, and sparsity weights. OT
-search compares nearest assignment, temperature softmax, and Sinkhorn OT;
-epsilon/temperature values 0.03, 0.07, 0.15, and 0.30; uniform,
-empirical-frequency, and phenotype-balanced marginals; and OT coefficients
-0.25, 0.75, and 1.50. Successive halving screens candidates on one inner fold
-and confirms promoted candidates on all three inner folds. Selection uses
-inner-validation mAP@3 with collapse-aware tie breaking. Outer test embeddings
-do not exist at this stage.
+~~~bash
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" all
+~~~
 
-### 5.3 Fresh proposed-model embeddings
+adapt-cache fits one NF4 QLoRA adapter per outer fold using that fold's train patients, selects its checkpoint on validation H&E/spatial loss and exports fold-matched adapted tokens. Test patients do not train or select the adapter. heads fits the teacher/student HVox heads from the cache. It reads each CNN-selected candidate JSON and translates its loss, anchor, hotspot, OT and spatial settings into the token-head arguments. The historical candidates list in the QLoRA YAML is retained for provenance and is **not searched by this runner**.
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" hvox
-```
+The adapter configuration stays fixed: rank 8, alpha 16, dropout 0.05, last four transformer blocks, NF4 with double quantization, bfloat16 computation, learning rate 0.00002, weight decay 0.0001, maximum 20 epochs and patience 5. Its temporary adaptation head is discarded after token export. Compatible completed adapters/caches may be reused; do not mix adapters or token caches across folds.
 
-Each outer fold is trained from scratch with its independently selected nested
-configuration. The PET-only student is the deployable representation; the
-multimodal teacher uses H&E during training/inference analysis and is not the
-deployment model.
+### Settings actually used
 
-### 5.4 Controlled internal ablations and teacher–student analysis
+The aim is an encoder replacement with inherited CNN-selected HVox settings. The completed implementations also have the fixed differences below; these are preserved rather than silently changed:
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" ablation
-bash "$PKG/run_stage_seed10_wsl.sh" ablation_report
-```
+| Setting | CNN | QLoRA-NN |
+|---|---|---|
+| Outer folds / galleries / H&E labels | Original Seed-10 partitions | Same |
+| Selected HVox loss, anchor, OT epsilon/marginal and spatial values | CNN inner-fold selection | Copy corresponding selected CNN candidate |
+| Teacher / student epoch limits | 60 / 60 | 60 / 60 |
+| Patience | 12 | 12 |
+| Head learning rate / weight decay | 0.0002 / 0.0001 | Same |
+| Projection dimension | 128 | 128 |
+| H&E patches / OT PET-location cap | 256 / 1024 | Same |
+| Hotspot temperature / confidence coefficient | 0.5 / 1 | Same |
+| Batch size | 4 | 8 |
+| Entropy regularizer | sparsity_weight = 0 | entropy_weight = 0.01 |
+| Sinkhorn iteration cap / tolerance | 40 / 0.0001 | 50 / 0.0001 |
+| Training repeats | Three, select validation checkpoint | One downstream head fit, seed 10 |
+| PET representation | CNN channels/grid | Official transformer preprocessing/tokens plus 256-wide token adapter |
 
-The cumulative representation path is PET-only HVox → H&E alignment → soft
-assignment → Sinkhorn OT → distillation. The report also includes supervised
-3-D PET CNN, PET-only 3-D SSL, distilled PET student, final tuned HVox, and the
-multimodal teacher without duplicating stages already represented.
+The encoder-specific LoRA stage has no CNN counterpart. Spatial edges are constructed on each method's native grid, so equal spatial coefficients do not imply identical physical receptive fields. Use checkpoint args and selected/fold_X.json for exact fold-specific provenance. See [CNN_QLORA_TRAINING_SETTINGS.md](CNN_QLORA_TRAINING_SETTINGS.md) for the argument mapping and an audit command. These implementation differences mean the completed experiments should not be described as numerically identical training configurations.
 
-### 5.5 Established PET comparisons
+## Post-training evaluation and figures
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" baselines
-```
+First produce the saved endpoint evaluation tables, if absent:
 
-The same folds, train galleries, test queries, preprocessing policy, and
-retrieval evaluator are used for:
+~~~bash
+OUTPUT_RUN="$CNN_V2_RUN" bash "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh" evaluate
+OUTPUT_RUN="$QLORA_RUN" bash "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh" evaluate
+~~~
 
-- PET radiomics (shape and first-order intensity);
-- 2-D PET maximum-intensity-projection ResNet-50 and DenseNet-121;
-- supervised 3-D PET CNN;
-- PET-only 3-D self-supervised model;
-- nnFoundationViT using all tumour-containing slices;
-- nnFoundationViT using the original PET/segmentation tumour bounding box with
-  an eight-voxel margin; and
-- proposed HVox / distilled systems.
+Evaluation uses cosine retrieval from each fold's training gallery for the same held-out clinical-stage, treatment and categorical-survival queries. It does not fit or select the representation. The external plot keeps the historical baselines as comparators, QLoRA-NN as method 6 and CNN as the last bar, method 7. These are two independent proposed encoders; no eighth method is added.
 
-### 5.6 Retrieval evaluation and clinical endpoints
+The new post-training launcher reads saved predictions/checkpoints and never invokes tune, select or training:
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" evaluate
-```
+~~~bash
+export ANALYSIS_ROOT="$QLORA_RUN/analysis/cnn_qlora_only"
 
-The manuscript comparison figures show only mAP@3, Precision@3, Recall@3, and
-nDCG@3. Additional audit metrics are retained in CSV files. Clinical stage is
-the primary endpoint; treatment group, sex, event, survival category, and
-survival months are exploratory. The evaluator also runs empirical-chance
-permutations and produces the PET tumour-volume / hotspot-class distribution
-figure by fold.
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" retrieval
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" hne
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" distributions
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" tables
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" faithfulness
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" painted
+~~~
 
-### 5.7 Cross-fold paired statistical tests
+Or run the complete post-training sequence:
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" statistics
-```
+~~~bash
+bash "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh" all
+~~~
 
-For each of the four prespecified metrics, this performs a two-sided paired
-t-test on the five matched outer-fold means. External tests compare proposed
-HVox with each established baseline. Internal tests compare final tuned HVox
-with each controlled ablation. Figures show notched boxplots, individual fold
-points, mean diamonds, and raw paired-test p-values. No BH-adjusted values are
-used for this figure. Because multiple unadjusted comparisons and only five
-folds are shown, the p-values are descriptive and must be interpreted
-cautiously. Exact paired sign-flip p-values are retained in the CSV as a
-distribution-free robustness analysis; their smallest possible two-sided value
-with five folds is 0.0625.
+faithfulness uses GPU 0 by default; set SEED10_FAITHFULNESS_GPU for another device. painted exports **every held-out patient in every fold for both methods**, using --max-patients-per-fold 0. Large 3-D figures and deletion assays can be slow; select stages independently to avoid repeating expensive work.
 
-### 5.8 Hotspot deletion and faithfulness
+| Stage / output folder | Saved analysis |
+|---|---|
+| retrieval / external_comparison/ | Numbered seven-method 3×3 external comparison, k=1,3,5,7; fold means ± SD, paired tests and method key |
+| hne / hne_composition/ | Same saved painted maps as retrieval; three-label H&E fractions, hard original-voxel fractions, patient shuffle controls, summary statistics and all-patient composition heatmap |
+| hne / hne_composition/fold_specific_hard/ | Five fold-specific scatter rows, phenotype voxel fraction y-axis, composition/entropy errors, patient-bootstrap intervals and source audits |
+| hne / hne_by_fold_stage/ | H&E percentage panel A and CNN/QLoRA native prototype-mass panels B–F by clinical stage; matched H&E diamonds and Holm-adjusted paired significance stars |
+| distributions / pet_volume_hotspot_distribution/ | Original total PET tumour volume by clinical stage plus both methods' native hotspot distributions for all five folds |
+| tables / fold_tables/ | Per-fold CNN/QLoRA endpoint scores and paired summaries |
+| faithfulness / faithfulness/cnn/ and faithfulness/qlora_nn/ | Each completed method's original native-location deletion protocol and retrieval-stability curves |
+| painted / section_3_7_spatial_painted_hotspots_3d/ | Fold-specific original PET intensity and hard painted-phenotype voxel pairs, PNG/PDF, both methods |
 
-```bash
-bash "$PKG/run_stage_seed10_wsl.sh" faithfulness
-```
+CNN is gray, QLoRA-NN purple; stage I/II is plain, III diagonal and IV dotted. Phenotype painting retains Aggressiveness orange, Instability blue and Suppression green. Fold sample counts and patient identifiers are omitted from the revised composition heatmap and fold-specific agreement plot.
 
-For 5%, 10%, 20%, and 30% deletion, the analysis contrasts top-attention,
-random, and low-attention pseudo-voxels. Panels A–C quantify prototype
-confidence, hotspot-embedding perturbation, and global-embedding perturbation;
-panels D–F quantify retrieval stability at k=3, 5, and 7. The four retrieval
-losses (mAP@3, Precision@3, Recall@3, nDCG@3), paired top-versus-random effects,
-bootstrap intervals, permutation p-values, and BH q-values are saved alongside
-the combined figure.
+### Interpretation and statistical units
 
-## 6. Output map
+H&E references are **three-label patch fractions**, not measured 3-D tumour volumes or calibrated tissue areas. There is no spatial PET–H&E registration. These analyses assess patient-level phenotype composition, not microscopic localization.
 
-All generated products are local and ignored:
+The H&E agreement plots reuse each model's saved, name-matched hard painted labels on original tumour voxels. The separate volume/hotspot and fold/stage prototype-mass panels use the original native-grid soft prototype-mass definition. These quantities have different denominators and must not be interchanged.
 
-```text
-runs/seed10_nested/
-├── folds/                         # locked outer/inner manifests and hashes
-├── nested_cv/                     # train-only tuning manifests
-├── model_outputs/                 # embeddings/checkpoints per fold
-├── code_snapshot/                 # exact executable snapshot
-├── configs/                       # rendered, hash-locked configs
-├── logs/
-└── analysis/
-    ├── section_3_1/
-    ├── nested_selection/
-    ├── section_3_2/
-    ├── section_3_3_3_4_tuned_seed10/
-    ├── section_3_5/
-    ├── section_3_5_external_and_3_3_internal_four_metrics/
-    ├── cross_fold_paired_statistics/
-    └── section_3_7_hotspot_faithfulness_seed10/
-```
+H&E agreement includes within-fold patient-shuffled references; fold/stage significance stars mark differences from the matched H&E composition, not proof of agreement. The seven-method retrieval plot retains raw paired fold-level tests against CNN and identifies the largest mean-minus-SD.
 
-Key paired-test products are
-`external_cross_fold_paired_tests.csv`,
-`internal_cross_fold_paired_tests.csv`, and their annotated PNG/PDF figures.
+The original CNN deletion assay keeps the training gallery fixed, while the original QLoRA-NN assay perturbs queries and gallery. Preserve and report them separately; their numbers are not a matched head-to-head deletion test. Neither assay is raw PET occlusion or proof of biological localization. Do not average their summaries.
 
-## 7. Reproducibility and privacy checks
+## Output provenance and validation
 
-Before publishing code changes:
+Each model keeps its own model_outputs/, configs/, logs/ and analysis/ directories. QLoRA adapters live in qlora/final/fold_X/adapter/ and caches in token_cache/fold_X/. The combined post-training reports live only in ANALYSIS_ROOT; model inputs and training artifacts are read only.
 
-```bash
-python -m pytest "$PKG/tests"
+Checks for the two-method release:
+
+~~~bash
+python -m pytest "$PKG/tests/test_cnn_qlora_release.py" "$PKG/tests/test_seed10_protocol.py"
 python -m py_compile "$PKG"/src/*.py
-bash -n "$PKG"/*.sh
-git status --short
-git check-ignore private_data/seed10/clinical_labels_134.csv runs/seed10_nested/example.csv
-```
+bash -n "$PKG/run_cnn_hvox_habitat_v2_seed10_wsl.sh"
+bash -n "$PKG/run_nnfoundation_bbox8_qlora_seed10_wsl.sh"
+bash -n "$PKG/run_cnn_qlora_posttraining_seed10_wsl.sh"
+~~~
 
-Never use `git add .` for this study. Stage explicit source/config/documentation
-paths and inspect `git diff --cached --name-only` before every push.
+The tests use synthetic data and check preserved settings, selected-parameter mapping, source dependencies, native-grid student exports and post-training command construction. Patient data and generated figures are excluded from Git.

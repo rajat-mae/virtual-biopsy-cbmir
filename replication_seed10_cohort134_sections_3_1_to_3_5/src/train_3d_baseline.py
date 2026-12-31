@@ -109,7 +109,9 @@ def main() -> int:
         raise SystemExit(f"Volume loading failed: {failures}")
 
     split_ids = {s: cv.loc[cv["split"].str.lower().eq(s), "patient_id"].tolist() for s in ["train", "val", "test"]}
-    included = set(map(str, study["included_labels"]))
+    class_names = [str(value) for value in study["included_labels"]]
+    included = set(class_names)
+    class_to_index = {label: index for index, label in enumerate(class_names)}
     if args.mode == "supervised":
         train_ids = [p for p in split_ids["train"] if label_map.get(p) in included]
         val_ids = [p for p in split_ids["val"] if label_map.get(p) in included]
@@ -123,7 +125,10 @@ def main() -> int:
         def __len__(self): return len(self.ids)
         def __getitem__(self, i):
             pid = self.ids[i]
-            y = 0 if label_map.get(pid) == "III" else 1
+            label = label_map.get(pid)
+            if label not in class_to_index:
+                raise ValueError(f"Patient {pid} has excluded supervised label {label!r}")
+            y = class_to_index[label]
             return cache[pid], y, pid
 
     train_loader = DataLoader(VolumeDataset(train_ids), batch_size=int(tc["batch_size"]), shuffle=True,
@@ -147,7 +152,7 @@ def main() -> int:
         def forward(self, x): return self.fc(self.pool(self.body(x)))
 
     encoder = Encoder3D().to(device)
-    head = nn.Linear(int(tc["embedding_dim"]), 2).to(device)
+    head = nn.Linear(int(tc["embedding_dim"]), len(class_names)).to(device)
     projector = nn.Sequential(nn.Linear(int(tc["embedding_dim"]), int(tc["embedding_dim"])), nn.GELU(),
                               nn.Linear(int(tc["embedding_dim"]), 128)).to(device)
     params = list(encoder.parameters()) + (list(head.parameters()) if args.mode == "supervised" else list(projector.parameters()))
@@ -232,6 +237,7 @@ def main() -> int:
         "input_preprocessing": "complete pre-extracted PET slices containing tumour; whole NIfTI Z-score; xyz-to-zyx; trilinear resize 64^3; no additional crop or mask",
         "segmentation_loaded_during_training": False,
         "embedding_dim": embeddings.shape[1], "stage_labels_used": args.mode == "supervised",
+        "supervised_class_to_index": class_to_index if args.mode == "supervised" else {},
     }, indent=2) + "\n", encoding="utf-8")
     print(f"[done] {out / 'embeddings.npz'} shape={embeddings.shape}")
     return 0

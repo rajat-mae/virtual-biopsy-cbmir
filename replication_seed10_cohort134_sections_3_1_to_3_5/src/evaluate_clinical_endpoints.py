@@ -35,10 +35,10 @@ def main():
    path=Path(str(spec["path"]).format(fold=fold))
    if not path.exists():raise SystemExit(f"missing {name}: {path}")
    cache[name,fold]=load(path,spec.get("embedding_key","embeddings"))
- values={};elig=[];query_rows=[]
+ values={name:{} for name in methods};elig=[];query_rows=[]
  for endpoint,spec in an["categorical_endpoints"].items():
   levels=set(map(str,spec.get("included_levels",[]))) or None
-  for name in methods:values[name,endpoint]={m:[] for m in an["metrics"]}
+  for name in methods:values[name][endpoint]={m:[] for m in an["metrics"]}
   for fold,manifest in folds.items():
    q0=manifest.loc[manifest.split.eq("test"),"patient_id"].tolist();g0=manifest.loc[manifest.split.eq("train"),"patient_id"].tolist()
    q0=[x for x in q0 if x in clinical.index and pd.notna(clinical.at[x,endpoint]) and str(clinical.at[x,endpoint]).strip() not in ("","nan")]
@@ -52,15 +52,15 @@ def main():
    ql=np.array([str(clinical.at[x,endpoint]) for x in q]);total=np.array([np.sum(gl==x) for x in ql])
    for name in methods:
     ids,x=cache[name,fold];ix={p:i for i,p in enumerate(ids)};order=np.argsort(-(x[[ix[p] for p in q]]@x[[ix[p] for p in g]].T),axis=1,kind="stable")[:,:3];mv=cat_metrics(gl[order]==ql[:,None],total)
-    for metric in an["metrics"]:values[name,endpoint][metric].append(mv[metric])
+    for metric in an["metrics"]:values[name][endpoint][metric].append(mv[metric])
     if name=="proposed_hvox":query_rows += [{"endpoint":endpoint,"fold":fold,"query_id":pid,"query_value":ql[i],**{m:mv[m][i] for m in an["metrics"]}} for i,pid in enumerate(q)]
  for endpoint,spec in an["continuous_endpoints"].items():
-  for name in methods:values[name,endpoint]={"top3_mean_absolute_difference_months":[]}
+  for name in methods:values[name][endpoint]={"top3_mean_absolute_difference_months":[]}
   for fold,manifest in folds.items():
    valid=lambda ids:[x for x in ids if x in clinical.index and pd.notna(pd.to_numeric(clinical.at[x,endpoint],errors="coerce"))]
    q=valid(manifest.loc[manifest.split.eq("test"),"patient_id"].tolist());g=valid(manifest.loc[manifest.split.eq("train"),"patient_id"].tolist());gv=np.array([float(clinical.at[x,endpoint]) for x in g]);qv=np.array([float(clinical.at[x,endpoint]) for x in q]);elig.append({"endpoint":endpoint,"fold":fold,"eligible_queries":len(q),"excluded_no_relevant_gallery":0,"excluded_ids":"","gallery_n":len(g)})
    for name in methods:
-    ids,x=cache[name,fold];ix={p:i for i,p in enumerate(ids)};order=np.argsort(-(x[[ix[p] for p in q]]@x[[ix[p] for p in g]].T),axis=1,kind="stable")[:,:3];v=np.mean(np.abs(gv[order]-qv[:,None]),1);values[name,endpoint]["top3_mean_absolute_difference_months"].append(v)
+    ids,x=cache[name,fold];ix={p:i for i,p in enumerate(ids)};order=np.argsort(-(x[[ix[p] for p in q]]@x[[ix[p] for p in g]].T),axis=1,kind="stable")[:,:3];v=np.mean(np.abs(gv[order]-qv[:,None]),1);values[name][endpoint]["top3_mean_absolute_difference_months"].append(v)
     if name=="proposed_hvox":query_rows += [{"endpoint":endpoint,"fold":fold,"query_id":pid,"query_value":qv[i],"top3_mean_absolute_difference_months":v[i]} for i,pid in enumerate(q)]
  pd.DataFrame(elig).to_csv(out/"endpoint_eligibility.csv",index=False)
  pd.DataFrame(query_rows).to_csv(out/"proposed_hvox_endpoint_query_metrics.csv",index=False)

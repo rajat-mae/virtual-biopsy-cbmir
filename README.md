@@ -7,11 +7,14 @@ Weakly Supervised Pathology-Informed Representation Learning for PET-Based Conte
 The repository supports explicit PET tile modelling, implicit 3-D feature-grid modelling, teacher–student distillation, attention-guided retrieval, held-out hotspot validation, and reproducible patient-level cross-validation against PET-adapted retrieval baselines.
 
 > [!TIP]
-> **Seed-10 manuscript reproduction.** The self-contained code and step-by-step
-> instructions for the 134-patient Seed-10 folds, nested tuning, external PET
-> baselines, internal ablations, fold-paired statistics, and hotspot deletion
-> analysis are in
-> [`replication_seed10_cohort134_sections_3_1_to_3_5/`](replication_seed10_cohort134_sections_3_1_to_3_5/README.md).
+> **Current Seed-10 methods: CNN and QLoRA-NN.** Training/resume commands,
+> completed-run settings, fold-specific QLoRA adapter/token caching, retrieval
+> comparisons, H&E composition/agreement, faithfulness and 3-D painted figures
+> are documented in the
+> [CNN and QLoRA-NN workflow](replication_seed10_cohort134_sections_3_1_to_3_5/README.md).
+> QLoRA-NN uses the CNN-selected HVox loss and spatial settings; the actual
+> encoder-specific settings and retained training-default differences are
+> documented explicitly. The two methods are evaluated independently.
 
 > [!IMPORTANT]
 > **Research use only.** This software is not a medical device and is not intended for diagnosis, treatment selection, biopsy guidance, or direct clinical decision-making.
@@ -53,7 +56,20 @@ PET volumes / PET tiles              H&E embeddings or phenotype descriptors
 
 ---
 
-## Method families
+## Current CNN and QLoRA-NN experiments
+
+| Method | Encoder | Training and analysis |
+|---|---|---|
+| CNN | Dense 3-D PET CNN, phenotype-anchored HVox Habitat-V2 | Train-only spatial/H&E hyperparameter selection; PET-only student deployment |
+| QLoRA-NN | NF4 QLoRA-adapted nnFoundationViT replacing the CNN encoder | Reuse the selected CNN HVox parameters; fold-matched adapters, token caches and PET-only heads |
+
+Both methods use the five locked Seed-10 outer folds and the three H&E
+phenotypes. The release preserves the completed training configurations and
+does not introduce an ensemble or an independent QLoRA HVox search. Existing
+PET baselines remain comparison methods. Run instructions and output paths
+are in the [two-method README](replication_seed10_cohort134_sections_3_1_to_3_5/README.md).
+
+## Earlier method families
 
 ### Explicit tiling: S1, S2, and S3
 
@@ -661,5 +677,3 @@ Unless otherwise stated, the original source code and documentation in this repo
 This licence applies only to material that the relevant copyright holder or contributor is authorised to license. It does **not** grant rights to clinical data, patient information, PET or H&E images, derived embeddings, trained checkpoints, pretrained model weights, generated results, manuscript figures, or other governed research artefacts. These materials are not distributed as part of the public repository and must remain subject to their original institutional, ethical, contractual, and data-governance requirements.
 
 Third-party libraries, pretrained models, datasets, copied code, and optional external repositories remain governed by their respective upstream licences and terms. Content cloned locally into `external/` is intentionally excluded from this repository and is not relicensed under Apache-2.0. Users are responsible for reviewing licence compatibility, preserving required notices, and obtaining any permissions needed for third-party material.
-
-

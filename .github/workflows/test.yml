@@ -15,3 +15,7 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -e '.[dev]'
       - run: pytest -q
+      - name: Seed-10 CNN and QLoRA-NN synthetic checks
+        run: |
+          python -m pip install "nibabel>=5.2"
+          python -m pytest -q replication_seed10_cohort134_sections_3_1_to_3_5/tests/test_cnn_qlora_release.py replication_seed10_cohort134_sections_3_1_to_3_5/tests/test_seed10_protocol.py

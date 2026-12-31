@@ -179,3 +179,11 @@ temp/
 *.local.yml
 .bash_history
 .zsh_history
+
+# Local review/analysis staging and generated Seed-10 products
+/.codex_result_preview/**
+/run_archive/**
+/replication_seed10_cohort134_sections_3_1_to_3_5/analysis/**
+/replication_seed10_cohort134_sections_3_1_to_3_5/outputs/**
+/replication_seed10_cohort134_sections_3_1_to_3_5/figures/**
+/replication_seed10_cohort134_sections_3_1_to_3_5/locked/**
